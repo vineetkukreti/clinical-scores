@@ -1,0 +1,13 @@
+# Allowlist: ignore everything, then add back only what the app needs to run.
+*
+
+!Dockerfile
+!requirements.txt
+!app/
+!app/*.py
+!app/static/
+!app/static/index.html
+
+# Re-exclude bytecode that the !app/ rule would otherwise pull back in
+**/__pycache__
+**/*.pyc
