@@ -59,3 +59,85 @@ def bmi(weight_kg: float, height_cm: float) -> dict:
     else:
         category = "obese"
     return {"bmi": round(value, 1), "category": category}
+
+
+# NEWS2: Royal College of Physicians. National Early Warning Score (NEWS) 2:
+# Standardising the assessment of acute-illness severity in the NHS.
+# Updated report of a working party. London: RCP, 2017. (Chart 1 and Chart 2/3.)
+# Band edges are applied as continuous cut-offs so decimal inputs fall into the
+# band whose upper bound they do not exceed (e.g. temperature 36.05 -> 35.1-36.0 band).
+NEWS2_CITATION = "Royal College of Physicians. National Early Warning Score (NEWS) 2. London: RCP, 2017."
+
+
+def _band(value: float, upper_bounds: list[tuple[float, int]], above: int) -> int:
+    for upper, points in upper_bounds:
+        if value <= upper:
+            return points
+    return above
+
+
+def _news2_spo2(spo2: float, on_oxygen: bool, scale: int) -> int:
+    if scale == 1:
+        return _band(spo2, [(91, 3), (93, 2), (95, 1)], 0)
+    # SpO2 Scale 2 (target 88-92%, e.g. hypercapnic respiratory failure).
+    if spo2 <= 83:
+        return 3
+    if spo2 <= 85:
+        return 2
+    if spo2 <= 87:
+        return 1
+    if spo2 <= 92 or not on_oxygen:
+        return 0  # 88-92, or >=93 on room air
+    return _band(spo2, [(94, 1), (96, 2)], 3)  # >=93 on oxygen
+
+
+def news2(
+    resp_rate: float,
+    spo2: float,
+    on_oxygen: bool,
+    sbp: float,
+    pulse: float,
+    consciousness: str,
+    temp_c: float,
+    spo2_scale: int = 1,
+) -> dict:
+    """NEWS2 aggregate score and clinical risk (RCP 2017).
+
+    consciousness: "A" (alert) or one of "C", "V", "P", "U" (new confusion,
+    voice, pain, unresponsive). spo2_scale: 1 (default) or 2 (only for patients
+    with a prescribed 88-92% target, as decided by a clinician).
+    """
+    if spo2_scale not in (1, 2):
+        raise ValueError("spo2_scale must be 1 or 2")
+    acvpu = consciousness.upper()
+    if acvpu not in {"A", "C", "V", "P", "U"}:
+        raise ValueError("consciousness must be one of A, C, V, P, U")
+    parameters = {
+        "resp_rate": _band(resp_rate, [(8, 3), (11, 1), (20, 0), (24, 2)], 3),
+        "spo2": _news2_spo2(spo2, on_oxygen, spo2_scale),
+        "air_or_oxygen": 2 if on_oxygen else 0,
+        "sbp": _band(sbp, [(90, 3), (100, 2), (110, 1), (219, 0)], 3),
+        "pulse": _band(pulse, [(40, 3), (50, 1), (90, 0), (110, 1), (130, 2)], 3),
+        "consciousness": 0 if acvpu == "A" else 3,
+        "temperature": _band(temp_c, [(35.0, 3), (36.0, 1), (38.0, 0), (39.0, 1)], 2),
+    }
+    score = sum(parameters.values())
+    red_flag = any(p == 3 for p in parameters.values())
+    if score >= 7:
+        risk, hint = "high", "Emergency response threshold (RCP NEWS2 Table 1)"
+    elif score >= 5:
+        risk, hint = "medium", "Urgent response threshold (RCP NEWS2 Table 1)"
+    elif red_flag:
+        risk, hint = "low-medium", "Single parameter scored 3: urgent ward-based response"
+    else:
+        risk, hint = "low", "Ward-based response; continue routine monitoring"
+    return {
+        "score": score,
+        "max_score": 20,
+        "tier": risk,
+        "hint": hint,
+        "single_parameter_3": red_flag,
+        "spo2_scale": spo2_scale,
+        "parameters": parameters,
+        "citation": NEWS2_CITATION,
+    }
