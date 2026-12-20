@@ -1,4 +1,4 @@
-"""Clinical Scores: small stateless calculator API (CURB-65, qSOFA, BMI).
+"""Clinical Scores: small stateless calculator API (CURB-65, qSOFA, NEWS2, BMI).
 
 Educational demo using published formulas. It stores nothing and logs no request
 bodies. Do not enter real patient data.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import hmac
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
@@ -46,6 +46,17 @@ class QsofaIn(BaseModel):
     sbp: float = Field(..., ge=30, le=300)
 
 
+class News2In(BaseModel):
+    resp_rate: int = Field(..., ge=0, le=100)
+    spo2: int = Field(..., ge=50, le=100)
+    on_oxygen: bool
+    sbp: int = Field(..., ge=30, le=300)
+    pulse: int = Field(..., ge=20, le=300)
+    consciousness: Literal["A", "C", "V", "P", "U"]
+    temperature_c: float = Field(..., ge=25, le=45)
+    spo2_scale: Literal[1, 2] = 1
+
+
 class BmiIn(BaseModel):
     weight_kg: float = Field(..., gt=0, le=500)
     height_cm: float = Field(..., ge=30, le=250)
@@ -58,7 +69,7 @@ def index():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "scores": ["curb65", "qsofa", "bmi"], "auth_required": bool(API_KEY)}
+    return {"status": "ok", "scores": ["curb65", "qsofa", "news2", "bmi"], "auth_required": bool(API_KEY)}
 
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
@@ -69,6 +80,11 @@ def post_curb65(body: Curb65In):
 @app.post("/api/qsofa", dependencies=[Depends(require_api_key)])
 def post_qsofa(body: QsofaIn):
     return {**scores.qsofa(**body.model_dump()), "disclaimer": DISCLAIMER}
+
+
+@app.post("/api/news2", dependencies=[Depends(require_api_key)])
+def post_news2(body: News2In):
+    return {**scores.news2(**body.model_dump()), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/bmi", dependencies=[Depends(require_api_key)])
