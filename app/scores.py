@@ -59,3 +59,82 @@ def bmi(weight_kg: float, height_cm: float) -> dict:
     else:
         category = "obese"
     return {"bmi": round(value, 1), "category": category}
+
+
+# --- NEWS2 -------------------------------------------------------------------
+# Royal College of Physicians. National Early Warning Score (NEWS) 2:
+# Standardising the assessment of acute-illness severity in the NHS.
+# Updated report of a working party. London: RCP, 2017. (Chart 1 and Table 2.)
+# Parameters are scored on the values as charted (whole numbers for RR, SpO2,
+# SBP and pulse; one decimal place for temperature). Bands use upper bounds so a
+# value between two charted integers falls into the band of the lower integer.
+
+NEWS2_CITATION = "Royal College of Physicians. National Early Warning Score (NEWS) 2. London: RCP, 2017."
+
+
+def _band(value: float, bands: list[tuple[float, int]], top: int) -> int:
+    for upper, points in bands:
+        if value <= upper:
+            return points
+    return top
+
+
+def news2(
+    resp_rate: float,
+    spo2: float,
+    on_oxygen: bool,
+    sbp: float,
+    pulse: float,
+    consciousness: str,
+    temp_c: float,
+    hypercapnic_scale: bool = False,
+) -> dict:
+    """NEWS2 aggregate score (RCP 2017).
+
+    consciousness: "alert" or one of "new_confusion", "voice", "pain", "unresponsive".
+    hypercapnic_scale: use SpO2 Scale 2 (target 88-92%), only when a clinician has
+    prescribed it for hypercapnic respiratory failure.
+    """
+    consciousness = consciousness.lower()
+    if consciousness not in {"alert", "new_confusion", "voice", "pain", "unresponsive"}:
+        raise ValueError(f"unknown consciousness level: {consciousness}")
+
+    if hypercapnic_scale:
+        if spo2 <= 87:
+            spo2_pts = _band(spo2, [(83, 3), (85, 2)], 1)
+        elif spo2 <= 92 or not on_oxygen:
+            spo2_pts = 0  # 88-92, or >=93 on room air
+        else:
+            spo2_pts = _band(spo2, [(94, 1), (96, 2)], 3)  # >=93 on oxygen
+    else:
+        spo2_pts = _band(spo2, [(91, 3), (93, 2), (95, 1)], 0)
+
+    parameters = {
+        "resp_rate": _band(resp_rate, [(8, 3), (11, 1), (20, 0), (24, 2)], 3),
+        "spo2": spo2_pts,
+        "air_or_oxygen": 2 if on_oxygen else 0,
+        "sbp": _band(sbp, [(90, 3), (100, 2), (110, 1), (219, 0)], 3),
+        "pulse": _band(pulse, [(40, 3), (50, 1), (90, 0), (110, 1), (130, 2)], 3),
+        "consciousness": 0 if consciousness == "alert" else 3,
+        "temperature": _band(temp_c, [(35.0, 3), (36.0, 1), (38.0, 0), (39.0, 1)], 2),
+    }
+    score = sum(parameters.values())
+    red_flag = any(p == 3 for p in parameters.values())
+    if score >= 7:
+        tier, hint = "high", "Emergency response threshold (aggregate 7 or more)"
+    elif score >= 5:
+        tier, hint = "medium", "Urgent response threshold (aggregate 5-6)"
+    elif red_flag:
+        tier, hint = "low-medium", "Single parameter scored 3: urgent ward-based response"
+    else:
+        tier, hint = "low", "Ward-based response per local monitoring policy"
+    return {
+        "score": score,
+        "max_score": 20,
+        "tier": tier,
+        "hint": hint,
+        "single_parameter_3": red_flag,
+        "scale": 2 if hypercapnic_scale else 1,
+        "parameters": parameters,
+        "citation": NEWS2_CITATION,
+    }
