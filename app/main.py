@@ -9,7 +9,7 @@ from __future__ import annotations
 import hmac
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
@@ -46,6 +46,17 @@ class QsofaIn(BaseModel):
     sbp: float = Field(..., ge=30, le=300)
 
 
+class News2In(BaseModel):
+    resp_rate: float = Field(..., ge=0, le=100)
+    spo2: float = Field(..., ge=0, le=100)
+    on_oxygen: bool
+    sbp: float = Field(..., ge=30, le=300)
+    pulse: float = Field(..., ge=0, le=300)
+    consciousness: Literal["alert", "confusion", "voice", "pain", "unresponsive"]
+    temp_c: float = Field(..., ge=25, le=45)
+    hypercapnic_scale: bool = False
+
+
 class BmiIn(BaseModel):
     weight_kg: float = Field(..., gt=0, le=500)
     height_cm: float = Field(..., ge=30, le=250)
@@ -58,7 +69,7 @@ def index():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "scores": ["curb65", "qsofa", "bmi"], "auth_required": bool(API_KEY)}
+    return {"status": "ok", "scores": ["curb65", "qsofa", "news2", "bmi"], "auth_required": bool(API_KEY)}
 
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
@@ -74,3 +85,8 @@ def post_qsofa(body: QsofaIn):
 @app.post("/api/bmi", dependencies=[Depends(require_api_key)])
 def post_bmi(body: BmiIn):
     return {**scores.bmi(**body.model_dump()), "disclaimer": DISCLAIMER}
+
+
+@app.post("/api/news2", dependencies=[Depends(require_api_key)])
+def post_news2(body: News2In):
+    return {**scores.news2(**body.model_dump()), "disclaimer": DISCLAIMER}
