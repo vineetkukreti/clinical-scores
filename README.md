@@ -48,6 +48,13 @@ docker build -t clinical-scores .
 docker run -p 8000:8000 clinical-scores
 ```
 
+## FHIR R4 input
+
+`app/fhir.py` computes qSOFA, CURB-65 and BMI from a Bundle of LOINC-coded Observations.
+You set how old each reading may be. If an input is missing, stale or unusable, the
+result is `incomplete` with the reason, never a score built on a guessed value.
+It is a Python library only, with no HTTP endpoint. See [docs/fhir.md](docs/fhir.md).
+
 ## Configuration
 
 | Variable | Purpose |
