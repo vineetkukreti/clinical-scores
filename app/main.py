@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import scores
+from .provenance import provenance
 
 API_KEY = os.getenv("API_KEY")  # when set, POST /api/* requires header X-API-Key
 STATIC_DIR = Path(__file__).parent / "static"
@@ -75,14 +76,14 @@ def health():
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
 def post_curb65(body: Curb65In):
-    return {**scores.curb65(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.curb65(**body.model_dump()), "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/qsofa", dependencies=[Depends(require_api_key)])
 def post_qsofa(body: QsofaIn):
-    return {**scores.qsofa(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.qsofa(**body.model_dump()), "provenance": provenance("qsofa"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/bmi", dependencies=[Depends(require_api_key)])
 def post_bmi(body: BmiIn):
-    return {**scores.bmi(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.bmi(**body.model_dump()), "provenance": provenance("bmi"), "disclaimer": DISCLAIMER}
