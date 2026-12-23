@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -24,6 +25,17 @@ DISCLAIMER = "Educational demo only. Not a medical device. Clinician judgement p
 
 app = FastAPI(title="Clinical Scores", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(_request, exc: RequestValidationError) -> JSONResponse:
+    """Report what is wrong without echoing the submitted values.
+
+    The default handler returns the input, which repeats patient data and turns
+    a NaN or Infinity into a 500 because neither can be written as JSON.
+    """
+    detail = [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+    return JSONResponse({"detail": detail}, status_code=422)
 
 
 def require_api_key(x_api_key: Optional[str] = Header(None)) -> None:
