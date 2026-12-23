@@ -59,3 +59,98 @@ def bmi(weight_kg: float, height_cm: float) -> dict:
     else:
         category = "obese"
     return {"bmi": round(value, 1), "category": category}
+
+
+# NEWS2 bands, transcribed from Chart 1 ("The NEWS scoring system") of the RCP report cited
+# in news2(). Each entry is (highest value in the band, points); None means no upper limit.
+_NEWS2_RESP_RATE = ((8, 3), (11, 1), (20, 0), (24, 2), (None, 3))
+_NEWS2_SPO2_SCALE_1 = ((91, 3), (93, 2), (95, 1), (None, 0))
+_NEWS2_SPO2_SCALE_2_AIR = ((83, 3), (85, 2), (87, 1), (None, 0))
+_NEWS2_SPO2_SCALE_2_OXYGEN = ((83, 3), (85, 2), (87, 1), (92, 0), (94, 1), (96, 2), (None, 3))
+_NEWS2_SBP = ((90, 3), (100, 2), (110, 1), (219, 0), (None, 3))
+_NEWS2_PULSE = ((40, 3), (50, 1), (90, 0), (110, 1), (130, 2), (None, 3))
+_NEWS2_TEMP_TENTHS = ((350, 3), (360, 1), (380, 0), (390, 1), (None, 2))  # tenths of a degree C
+_NEWS2_CONSCIOUSNESS = {"alert": 0, "confusion": 3, "voice": 3, "pain": 3, "unresponsive": 3}
+
+
+def _band_points(value: int, bands: tuple) -> int:
+    return next(points for upper, points in bands if upper is None or value <= upper)
+
+
+def _whole(name: str, value: float) -> int:
+    if not float(value).is_integer():
+        raise ValueError(f"{name} must be a whole number; the NEWS2 chart defines no score between bands")
+    return int(value)
+
+
+def _tenths(name: str, value: float) -> int:
+    # "not <=" rather than ">" so that NaN is rejected too.
+    if not abs(value - round(value, 1)) <= 1e-6:
+        raise ValueError(f"{name} must have at most one decimal place; the NEWS2 chart defines no score between bands")
+    return round(value * 10)
+
+
+def news2(
+    resp_rate: int,
+    spo2: int,
+    on_oxygen: bool,
+    sbp: int,
+    pulse: int,
+    consciousness: str,
+    temperature_c: float,
+    spo2_scale: int = 1,
+) -> dict:
+    """National Early Warning Score 2.
+
+    Royal College of Physicians. National Early Warning Score (NEWS) 2: Standardising the
+    assessment of acute-illness severity in the NHS. London: RCP, 2017. ISBN 978-1-86016-682-2.
+    Points: Chart 1. Risk tiers: Chart 2. Responses: Chart 4.
+
+    Not for use in people aged under 16 or in pregnancy. ``spo2_scale=2`` is only for confirmed
+    hypercapnic respiratory failure with a prescribed 88-92% target, as decided by a competent
+    clinical decision maker; scale 1 applies in all other circumstances.
+
+    ``consciousness`` is one of alert, confusion (new onset only), voice, pain, unresponsive.
+    Raises ValueError for a value the chart does not define, instead of rounding it into a band.
+    """
+    if spo2_scale not in (1, 2):
+        raise ValueError("spo2_scale must be 1 or 2")
+    if consciousness not in _NEWS2_CONSCIOUSNESS:
+        raise ValueError(f"consciousness must be one of {', '.join(_NEWS2_CONSCIOUSNESS)}")
+
+    if spo2_scale == 1:
+        spo2_bands = _NEWS2_SPO2_SCALE_1
+    else:
+        spo2_bands = _NEWS2_SPO2_SCALE_2_OXYGEN if on_oxygen else _NEWS2_SPO2_SCALE_2_AIR
+
+    points = {
+        "resp_rate": _band_points(_whole("resp_rate", resp_rate), _NEWS2_RESP_RATE),
+        "spo2": _band_points(_whole("spo2", spo2), spo2_bands),
+        "air_or_oxygen": 2 if on_oxygen else 0,
+        "sbp": _band_points(_whole("sbp", sbp), _NEWS2_SBP),
+        "pulse": _band_points(_whole("pulse", pulse), _NEWS2_PULSE),
+        "consciousness": _NEWS2_CONSCIOUSNESS[consciousness],
+        "temperature": _band_points(_tenths("temperature_c", temperature_c), _NEWS2_TEMP_TENTHS),
+    }
+    score = sum(points.values())
+    red = [name for name, value in points.items() if value == 3]
+    if score >= 7:
+        tier, hint = "high", "Emergency assessment by a team with critical care competencies; continuous monitoring"
+    elif score >= 5:
+        tier, hint = "medium", "Urgent assessment by a clinician or team competent in acute illness; monitor at least hourly"
+    elif red:
+        tier, hint = "low-medium", "Single red score: urgent ward-based review; monitor at least hourly"
+    elif score >= 1:
+        tier, hint = "low", "Registered nurse assessment; monitor at least every 4-6 hours"
+    else:
+        tier, hint = "low", "Continue routine monitoring, at least every 12 hours"
+    return {
+        "score": score,
+        "max_score": 20,
+        "tier": tier,
+        "hint": hint,
+        "points": points,
+        "red_score_parameters": red,
+        "spo2_scale": spo2_scale,
+        "applicability": "Not for use in people aged under 16 or in pregnancy",
+    }

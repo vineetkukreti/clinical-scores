@@ -1,11 +1,12 @@
 # Clinical Scores
 
-A small, stateless FastAPI service and web page for calculating published bedside scores: CURB-65, qSOFA and BMI.
+A small, stateless FastAPI service and web page for calculating published bedside scores: NEWS2, CURB-65, qSOFA and BMI.
 
 > Educational demo only. Not a medical device. Clinician judgement prevails. Do not enter real patient data.
 
 ## Features
 
+- **NEWS2** acute-illness severity (Royal College of Physicians, 2017) with both SpO2 scales, per-parameter points and red-score detection
 - **CURB-65** pneumonia severity score (Lim et al., Thorax 2003) with per-criterion breakdown and risk tier
 - **qSOFA** sepsis screen (Singer et al., JAMA 2016)
 - **BMI** with WHO adult categories
@@ -26,7 +27,9 @@ app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
   static/        # index.html UI
-tests/test_api.py
+tests/
+  test_api.py    # Endpoints, CURB-65, qSOFA, BMI
+  test_news2.py  # NEWS2 against the published chart
 Dockerfile
 requirements.txt
 ```
@@ -60,9 +63,32 @@ docker run -p 8000:8000 clinical-scores
 | Method | Path | Body |
 |--------|------|------|
 | GET  | `/health` | — |
+| POST | `/api/news2` | `resp_rate`, `spo2`, `on_oxygen`, `sbp`, `pulse`, `consciousness`, `temperature_c`, `spo2_scale` (optional, default `1`) |
 | POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
+
+### NEWS2
+
+Source: Royal College of Physicians. *National Early Warning Score (NEWS) 2: Standardising the
+assessment of acute-illness severity in the NHS*. London: RCP, 2017. ISBN 978-1-86016-682-2
+([PDF](https://www.rcp.ac.uk/media/a4ibkkbf/news2-final-report_0_0.pdf)). Points follow Chart 1,
+risk tiers Chart 2 and response hints (paraphrased) Chart 4.
+
+Example body, which scores 8 (2+1+2+1+1+0+1), tier `high`:
+
+```json
+{"resp_rate": 22, "spo2": 94, "on_oxygen": true, "sbp": 105,
+ "pulse": 95, "consciousness": "alert", "temperature_c": 38.5}
+```
+
+- **Not for** people aged under 16 or in pregnancy. The API does not ask for either, so the caller must check.
+- **SpO2 scale 2** is only for confirmed hypercapnic respiratory failure with a prescribed 88-92% target,
+  on the decision of a competent clinical decision maker. Scale 1 is the default.
+- **`consciousness`** is `alert`, `confusion` (new onset only), `voice`, `pain` or `unresponsive`.
+- **Tiers**: `low` (0-4), `low-medium` (0-4 with any single parameter scoring 3), `medium` (5-6), `high` (7 or more).
+- **Values between chart bands are rejected** (HTTP 422), not rounded: temperature takes one decimal place,
+  the other vital signs whole numbers. Missing vital signs are also rejected, never assumed normal.
 
 ## Tests
 
@@ -73,4 +99,4 @@ pytest
 
 ## Status
 
-Educational demo (v0.1.0).
+Educational demo (v0.2.0).
