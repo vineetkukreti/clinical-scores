@@ -10,6 +10,8 @@ A small, stateless FastAPI service and web page for calculating published bedsid
 - **qSOFA** sepsis screen (Singer et al., JAMA 2016)
 - **BMI** with WHO adult categories
 - Input validation with Pydantic range checks
+- Missing values are never imputed: the score functions raise `InvalidInputError` for `None`, NaN, infinite or negative inputs, and the API returns 422
+- Every score response carries `provenance`: score id, rule version and citations
 - Optional API key protection (`X-API-Key` header) for `POST /api/*`
 - Stores nothing; scoring functions are pure (`app/scores.py`)
 - Single-page HTML UI served at `/`
@@ -25,8 +27,11 @@ Python 3.12, FastAPI, Uvicorn, Pydantic v2, pytest, Docker.
 app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
+  inputs.py      # Missing/unusable input checks
+  provenance.py  # Rule version and citations per score
   static/        # index.html UI
-tests/test_api.py
+docs/scores.md   # Thresholds, tiers, citations and known limits
+tests/
 Dockerfile
 requirements.txt
 ```
@@ -63,6 +68,10 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
+
+Thresholds and sources for each score are in [docs/scores.md](docs/scores.md).
+
+Validation errors list the field and the problem but do not repeat the submitted value.
 
 ## Tests
 

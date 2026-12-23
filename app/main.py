@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import scores
+from .provenance import provenance
 
 API_KEY = os.getenv("API_KEY")  # when set, POST /api/* requires header X-API-Key
 STATIC_DIR = Path(__file__).parent / "static"
@@ -24,6 +26,17 @@ DISCLAIMER = "Educational demo only. Not a medical device. Clinician judgement p
 
 app = FastAPI(title="Clinical Scores", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(_request, exc: RequestValidationError) -> JSONResponse:
+    """Report what is wrong without echoing the submitted values.
+
+    The default handler returns the input, which repeats patient data and turns
+    a NaN or Infinity into a 500 because neither can be written as JSON.
+    """
+    detail = [{"type": e["type"], "loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]
+    return JSONResponse({"detail": detail}, status_code=422)
 
 
 def require_api_key(x_api_key: Optional[str] = Header(None)) -> None:
@@ -63,14 +76,14 @@ def health():
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
 def post_curb65(body: Curb65In):
-    return {**scores.curb65(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.curb65(**body.model_dump()), "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/qsofa", dependencies=[Depends(require_api_key)])
 def post_qsofa(body: QsofaIn):
-    return {**scores.qsofa(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.qsofa(**body.model_dump()), "provenance": provenance("qsofa"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/bmi", dependencies=[Depends(require_api_key)])
 def post_bmi(body: BmiIn):
-    return {**scores.bmi(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.bmi(**body.model_dump()), "provenance": provenance("bmi"), "disclaimer": DISCLAIMER}
