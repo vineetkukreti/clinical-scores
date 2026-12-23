@@ -71,6 +71,13 @@ pip install pytest httpx
 pytest
 ```
 
+## Evaluating a score
+
+The offline `evaluation` package (not part of the service) reports alerts per 100 patient-days, sensitivity, PPV,
+number needed to evaluate and AUROC at 6, 24 and 72 hours, using only values
+available at each scoring time. See [docs/evaluation.md](docs/evaluation.md) for
+definitions, an example and limitations. Its output is not clinical validation.
+
 ## Status
 
 Educational demo (v0.1.0).
