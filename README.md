@@ -26,7 +26,9 @@ app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
   static/        # index.html UI
-tests/test_api.py
+evaluation/      # Offline alert-burden evaluation (not part of the service)
+docs/evaluation.md
+tests/
 Dockerfile
 requirements.txt
 ```
@@ -64,11 +66,18 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
 
+## Evaluating a score
+
+The `evaluation` package reports alerts per 100 patient-days, sensitivity, PPV,
+number needed to evaluate and AUROC at 6, 24 and 72 hours, using only values
+available at each scoring time. See [docs/evaluation.md](docs/evaluation.md) for
+definitions, an example and limitations. Its output is not clinical validation.
+
 ## Tests
 
 ```bash
 pip install pytest httpx
-pytest
+python -m pytest
 ```
 
 ## Status
