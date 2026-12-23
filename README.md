@@ -48,6 +48,13 @@ docker build -t clinical-scores .
 docker run -p 8000:8000 clinical-scores
 ```
 
+## FHIR R4 input
+
+`app/fhir.py` computes qSOFA, CURB-65 and BMI from a Bundle of LOINC-coded Observations.
+You set how old each reading may be. If an input is missing, stale or unusable, the
+result is `incomplete` with the reason, never a score built on a guessed value.
+It is a Python library only, with no HTTP endpoint. See [docs/fhir.md](docs/fhir.md).
+
 ## Configuration
 
 | Variable | Purpose |
@@ -63,13 +70,6 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
-
-## FHIR R4 input
-
-`app/fhir.py` computes qSOFA, CURB-65 and BMI from a Bundle of LOINC-coded Observations.
-You set how old each reading may be. If an input is missing, stale or unusable, the
-result is `incomplete` with the reason, never a score built on a guessed value.
-It is a Python library only, with no HTTP endpoint. See [docs/fhir.md](docs/fhir.md).
 
 ## Tests
 
