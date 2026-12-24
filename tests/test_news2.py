@@ -6,6 +6,8 @@ checked against it. The totals in the reference vectors are summed by hand from 
 not worked examples published by the RCP.
 """
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -148,3 +150,81 @@ def test_endpoint_requires_key_when_configured(client, monkeypatch):
 
 def test_health_lists_news2(client):
     assert "news2" in client.get("/health").json()["scores"]
+
+
+# Inputs on which nine independent versions of this score disagreed (docs/news2.md). Chart 1 prints
+# no band containing them, and the neighbouring charted values score differently, so rounding would
+# silently decide the result.
+@pytest.mark.parametrize(
+    "parameter, points_key, value, below, above",
+    [
+        ("spo2", "spo2", 91.6, (91, 3), (92, 2)),
+        ("spo2", "spo2", 95.5, (95, 1), (96, 0)),
+        ("resp_rate", "resp_rate", 20.5, (20, 0), (21, 2)),
+        ("sbp", "sbp", 90.5, (90, 3), (91, 2)),
+        ("pulse", "pulse", 130.5, (130, 2), (131, 3)),
+        ("temperature_c", "temperature", 38.04, (38.0, 0), (38.1, 1)),
+        ("temperature_c", "temperature", 36.05, (36.0, 1), (36.1, 0)),
+    ],
+)
+def test_values_where_versions_disagreed(client, parameter, points_key, value, below, above):
+    for charted, points in (below, above):
+        assert news2(**{parameter: charted})["points"][points_key] == points
+    with pytest.raises(ValueError, match=parameter):
+        news2(**{parameter: value})
+    assert client.post("/api/news2", json={**NORMAL, parameter: value}).status_code == 422
+
+
+@pytest.mark.parametrize("parameter", ["resp_rate", "spo2", "sbp", "pulse", "temperature_c"])
+@pytest.mark.parametrize("value", [None, True, False, "16", float("nan"), float("inf"), -1])
+def test_unusable_vital_signs_raise(parameter, value):
+    with pytest.raises(ValueError, match=parameter):
+        news2(**{parameter: value})
+
+
+@pytest.mark.parametrize("value", [None, "false", "", float("nan")])
+@pytest.mark.parametrize("scale", [1, 2])
+def test_unknown_oxygen_status_is_not_scored_as_air(value, scale):
+    with pytest.raises(ValueError, match="on_oxygen"):
+        news2(on_oxygen=value, spo2_scale=scale)
+
+
+@pytest.mark.parametrize("changes", [{"spo2": 101}, {"spo2_scale": True}])
+def test_impossible_spo2_and_boolean_scale_raise(changes):
+    with pytest.raises(ValueError, match="spo2"):
+        news2(**changes)
+
+
+def test_whole_number_sent_as_float_is_accepted(client):
+    assert client.post("/api/news2", json={**NORMAL, "resp_rate": 25.0}).json()["points"]["resp_rate"] == 3
+
+
+VALID_BODIES = {
+    "news2": NORMAL,
+    "curb65": dict(confusion=False, urea_mmol_l=5, resp_rate=18, sbp=120, dbp=80, age=40),
+    "qsofa": dict(resp_rate=18, altered_mentation=False, sbp=120),
+    "bmi": dict(weight_kg=70, height_cm=170),
+}
+NUMERIC_FIELDS = [
+    (score, field)
+    for score, body in VALID_BODIES.items()
+    for field, value in {**body, **({"spo2_scale": 1} if score == "news2" else {})}.items()
+    if not isinstance(value, (bool, str))
+]
+
+
+@pytest.mark.parametrize("score, field", NUMERIC_FIELDS)
+def test_every_endpoint_rejects_boolean_as_number(client, score, field):
+    assert client.post(f"/api/{score}", json=VALID_BODIES[score]).status_code == 200
+    for value in (True, False):
+        response = client.post(f"/api/{score}", json={**VALID_BODIES[score], field: value})
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["body", field]
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity"])
+def test_endpoint_rejects_non_finite_json_without_server_error(client, literal):
+    body = json.dumps(NORMAL).replace("37.0", literal)
+    response = client.post("/api/news2", content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 422
+    assert all("input" not in error for error in response.json()["detail"])

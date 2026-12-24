@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .inputs import flag, number
+
 
 def curb65(
     confusion: bool,
@@ -78,14 +80,15 @@ def _band_points(value: int, bands: tuple) -> int:
 
 
 def _whole(name: str, value: float) -> int:
-    if not float(value).is_integer():
+    value = number(name, value)
+    if not value.is_integer():
         raise ValueError(f"{name} must be a whole number; the NEWS2 chart defines no score between bands")
     return int(value)
 
 
 def _tenths(name: str, value: float) -> int:
-    # "not <=" rather than ">" so that NaN is rejected too.
-    if not abs(value - round(value, 1)) <= 1e-6:
+    value = number(name, value)
+    if abs(value - round(value, 1)) > 1e-6:
         raise ValueError(f"{name} must have at most one decimal place; the NEWS2 chart defines no score between bands")
     return round(value * 10)
 
@@ -111,10 +114,16 @@ def news2(
     clinical decision maker; scale 1 applies in all other circumstances.
 
     ``consciousness`` is one of alert, confusion (new onset only), voice, pain, unresponsive.
-    Raises ValueError for a value the chart does not define, instead of rounding it into a band.
+    Raises ValueError for a value the chart does not define, instead of rounding it into a band,
+    and for a missing one: an unrecorded oxygen status is not the same as breathing air.
+    See docs/news2.md.
     """
-    if spo2_scale not in (1, 2):
+    if isinstance(spo2_scale, bool) or spo2_scale not in (1, 2):
         raise ValueError("spo2_scale must be 1 or 2")
+    on_oxygen = flag("on_oxygen", on_oxygen)
+    spo2 = _whole("spo2", spo2)
+    if spo2 > 100:
+        raise ValueError("spo2 is a percentage and cannot exceed 100")
     if consciousness not in _NEWS2_CONSCIOUSNESS:
         raise ValueError(f"consciousness must be one of {', '.join(_NEWS2_CONSCIOUSNESS)}")
 
@@ -125,7 +134,7 @@ def news2(
 
     points = {
         "resp_rate": _band_points(_whole("resp_rate", resp_rate), _NEWS2_RESP_RATE),
-        "spo2": _band_points(_whole("spo2", spo2), spo2_bands),
+        "spo2": _band_points(spo2, spo2_bands),
         "air_or_oxygen": 2 if on_oxygen else 0,
         "sbp": _band_points(_whole("sbp", sbp), _NEWS2_SBP),
         "pulse": _band_points(_whole("pulse", pulse), _NEWS2_PULSE),

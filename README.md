@@ -26,6 +26,7 @@ Python 3.12, FastAPI, Uvicorn, Pydantic v2, pytest, Docker.
 app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
+  inputs.py      # Rejects missing or unusable inputs
   static/        # index.html UI
 tests/
   test_api.py    # Endpoints, CURB-65, qSOFA, BMI
@@ -89,6 +90,7 @@ Example body, which scores 8 (2+1+2+1+1+0+1), tier `high`:
 - **Tiers**: `low` (0-4), `low-medium` (0-4 with any single parameter scoring 3), `medium` (5-6), `high` (7 or more).
 - **Values between chart bands are rejected** (HTTP 422), not rounded: temperature takes one decimal place,
   the other vital signs whole numbers. Missing vital signs are also rejected, never assumed normal.
+  [docs/news2.md](docs/news2.md) explains why and how to round upstream.
 
 ## Tests
 
