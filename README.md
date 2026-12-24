@@ -13,7 +13,7 @@ A small, stateless FastAPI service and web page for calculating published bedsid
 - Input validation with Pydantic range checks
 - Optional API key protection (`X-API-Key` header) for `POST /api/*`
 - Stores nothing; scoring functions are pure (`app/scores.py`)
-- Single-page HTML UI served at `/`
+- Single-page HTML UI served at `/`; observations start empty and must all be entered before it calculates
 - Dockerfile with non-root user and health check
 
 ## Tech stack
@@ -31,6 +31,7 @@ app/
 tests/
   test_api.py    # Endpoints, CURB-65, qSOFA, BMI
   test_news2.py  # NEWS2 against the published chart
+  test_ui.py     # Web form has no preset findings and matches the API
 Dockerfile
 requirements.txt
 ```

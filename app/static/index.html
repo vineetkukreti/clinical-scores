@@ -12,12 +12,11 @@
   main { max-width:760px; margin:0 auto; padding:24px 16px 48px }
   h1 { font-size:1.5rem; margin:0 0 4px }
   .warn { background:var(--card); border:1px solid var(--high); border-radius:8px; padding:10px 14px; margin:16px 0; font-size:.9rem }
-  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin:16px 0 }
+  form { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin:16px 0 }
   h2 { font-size:1.1rem; margin:0 0 12px }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px }
   label { display:block; font-size:.85rem; color:var(--muted) }
   input[type=number], input[type=password], select { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
-  .check { display:flex; gap:8px; align-items:center; color:var(--ink) }
   button { margin-top:14px; padding:9px 18px; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; cursor:pointer }
   .out { margin-top:14px; padding:10px 12px; border-left:4px solid var(--line); background:var(--bg); border-radius:4px; min-height:1.5em }
   .out.low { border-color:var(--low) } .out.moderate, .out.medium, .out.low-medium { border-color:var(--moderate) } .out.high { border-color:var(--high) }
@@ -32,77 +31,100 @@
 
   <div class="key"><label>API key <input id="key" type="password" autocomplete="off" placeholder="X-API-Key"></label></div>
 
-  <section>
+  <form data-score="news2" autocomplete="off">
     <h2>NEWS2 (acute illness severity)</h2>
     <div class="grid">
-      <label>Resp. rate (/min)<input id="w_rr" type="number" value="18"></label>
-      <label>SpO2 (%)<input id="w_spo2" type="number" value="96"></label>
-      <label>SpO2 scale<select id="w_scale"><option value="1">1 (standard)</option><option value="2">2 (88-92% target)</option></select></label>
-      <label>Systolic BP<input id="w_sbp" type="number" value="120"></label>
-      <label>Pulse (/min)<input id="w_pulse" type="number" value="80"></label>
-      <label>Temperature (&deg;C)<input id="w_temp" type="number" step="0.1" value="37"></label>
-      <label>Consciousness<select id="w_acvpu"><option value="alert">Alert</option><option value="confusion">New confusion</option><option value="voice">Responds to voice</option><option value="pain">Responds to pain</option><option value="unresponsive">Unresponsive</option></select></label>
-      <label class="check"><input id="w_o2" type="checkbox"> On supplemental oxygen</label>
+      <label>Resp. rate (/min)<input name="resp_rate" type="number" min="0" max="100" step="1" required></label>
+      <label>SpO2 (%)<input name="spo2" type="number" min="0" max="100" step="1" required></label>
+      <label>SpO2 scale<select name="spo2_scale" required><option value="1">1 (standard)</option><option value="2">2 (88-92% target)</option></select></label>
+      <label>On supplemental oxygen<select name="on_oxygen" required><option value="">Choose…</option><option value="false">No</option><option value="true">Yes</option></select></label>
+      <label>Systolic BP<input name="sbp" type="number" min="30" max="300" step="1" required></label>
+      <label>Pulse (/min)<input name="pulse" type="number" min="0" max="300" step="1" required></label>
+      <label>Temperature (&deg;C)<input name="temperature_c" type="number" min="20" max="45" step="0.1" required></label>
+      <label>Consciousness<select name="consciousness" required><option value="">Choose…</option><option value="alert">Alert</option><option value="confusion">New confusion</option><option value="voice">Responds to voice</option><option value="pain">Responds to pain</option><option value="unresponsive">Unresponsive</option></select></label>
     </div>
     <p style="color:var(--muted);font-size:.85rem">Not for people aged under 16 or in pregnancy. Use scale 2 only for confirmed hypercapnic respiratory failure, on a competent clinician's decision.</p>
-    <button onclick="run('news2', {resp_rate:n('w_rr'), spo2:n('w_spo2'), on_oxygen:v('w_o2'), sbp:n('w_sbp'), pulse:n('w_pulse'), consciousness:document.getElementById('w_acvpu').value, temperature_c:n('w_temp'), spo2_scale:n('w_scale')}, 'o0')">Calculate</button>
-    <div id="o0" class="out"></div>
-  </section>
+    <button>Calculate</button>
+    <div class="out" role="status"></div>
+  </form>
 
-  <section>
+  <form data-score="curb65" autocomplete="off">
     <h2>CURB-65 (pneumonia severity)</h2>
     <div class="grid">
-      <label>Age (years)<input id="c_age" type="number" value="70"></label>
-      <label>Urea (mmol/L)<input id="c_urea" type="number" step="0.1" value="8"></label>
-      <label>Resp. rate (/min)<input id="c_rr" type="number" value="24"></label>
-      <label>Systolic BP<input id="c_sbp" type="number" value="95"></label>
-      <label>Diastolic BP<input id="c_dbp" type="number" value="58"></label>
-      <label class="check"><input id="c_conf" type="checkbox"> New confusion</label>
+      <label>Age (years)<input name="age" type="number" min="0" max="130" step="any" required></label>
+      <label>Urea (mmol/L)<input name="urea_mmol_l" type="number" min="0" max="100" step="any" required></label>
+      <label>Resp. rate (/min)<input name="resp_rate" type="number" min="0" max="100" step="any" required></label>
+      <label>Systolic BP<input name="sbp" type="number" min="30" max="300" step="any" required></label>
+      <label>Diastolic BP<input name="dbp" type="number" min="10" max="200" step="any" required></label>
+      <label>New confusion<select name="confusion" required><option value="">Choose…</option><option value="false">No</option><option value="true">Yes</option></select></label>
     </div>
-    <button onclick="run('curb65', {confusion:v('c_conf'), urea_mmol_l:n('c_urea'), resp_rate:n('c_rr'), sbp:n('c_sbp'), dbp:n('c_dbp'), age:n('c_age')}, 'o1')">Calculate</button>
-    <div id="o1" class="out"></div>
-  </section>
+    <button>Calculate</button>
+    <div class="out" role="status"></div>
+  </form>
 
-  <section>
+  <form data-score="qsofa" autocomplete="off">
     <h2>qSOFA (sepsis screen)</h2>
     <div class="grid">
-      <label>Resp. rate (/min)<input id="q_rr" type="number" value="24"></label>
-      <label>Systolic BP<input id="q_sbp" type="number" value="95"></label>
-      <label class="check"><input id="q_alt" type="checkbox"> Altered mentation</label>
+      <label>Resp. rate (/min)<input name="resp_rate" type="number" min="0" max="100" step="any" required></label>
+      <label>Systolic BP<input name="sbp" type="number" min="30" max="300" step="any" required></label>
+      <label>Altered mentation<select name="altered_mentation" required><option value="">Choose…</option><option value="false">No</option><option value="true">Yes</option></select></label>
     </div>
-    <button onclick="run('qsofa', {resp_rate:n('q_rr'), altered_mentation:v('q_alt'), sbp:n('q_sbp')}, 'o2')">Calculate</button>
-    <div id="o2" class="out"></div>
-  </section>
+    <button>Calculate</button>
+    <div class="out" role="status"></div>
+  </form>
 
-  <section>
+  <form data-score="bmi" autocomplete="off">
     <h2>BMI</h2>
     <div class="grid">
-      <label>Weight (kg)<input id="b_w" type="number" step="0.1" value="70"></label>
-      <label>Height (cm)<input id="b_h" type="number" step="0.1" value="170"></label>
+      <label>Weight (kg)<input name="weight_kg" type="number" min="0" max="500" step="any" required></label>
+      <label>Height (cm)<input name="height_cm" type="number" min="30" max="250" step="any" required></label>
     </div>
-    <button onclick="run('bmi', {weight_kg:n('b_w'), height_cm:n('b_h')}, 'o3')">Calculate</button>
-    <div id="o3" class="out"></div>
-  </section>
+    <button>Calculate</button>
+    <div class="out" role="status"></div>
+  </form>
 </main>
 <script>
-  const n = id => parseFloat(document.getElementById(id).value);
-  const v = id => document.getElementById(id).checked;
-  async function run(kind, body, outId) {
-    const out = document.getElementById(outId);
-    out.className = 'out'; out.textContent = 'Calculating...';
-    try {
-      const res = await fetch('/api/' + kind, {
-        method: 'POST',
-        headers: {'content-type': 'application/json', 'x-api-key': document.getElementById('key').value},
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      if (!res.ok) { out.textContent = res.status === 401 ? 'Enter a valid API key.' : 'Check the values: ' + JSON.stringify(data.detail); return; }
-      out.className = 'out ' + (data.tier || '');
-      out.textContent = kind === 'bmi'
-        ? 'BMI ' + data.bmi + ' (' + data.category + ')'
-        : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
-    } catch (e) { out.textContent = 'Request failed.'; }
+  // Fields start empty and are required, so the browser blocks a calculation until every
+  // observation has been entered. A field nobody filled in must not count as a normal finding.
+  const value = field => {
+    if (field.type === 'number') return field.valueAsNumber;
+    if (field.value === 'true' || field.value === 'false') return field.value === 'true';
+    return field.name === 'spo2_scale' ? Number(field.value) : field.value;
+  };
+
+  for (const form of document.querySelectorAll('form')) {
+    const out = form.querySelector('.out');
+    let edits = 0;
+    const show = (text, tier = '') => { out.className = 'out ' + tier; out.textContent = text; };
+
+    // A result describes the values it was calculated from, so any edit clears it.
+    form.addEventListener('input', () => { edits++; show(''); });
+
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const submitted = ++edits;
+      const body = {};
+      for (const field of form.elements) if (field.name) body[field.name] = value(field);
+      show('Calculating...');
+      let text, tier;
+      try {
+        const res = await fetch('/api/' + form.dataset.score, {
+          method: 'POST',
+          headers: {'content-type': 'application/json', 'x-api-key': document.getElementById('key').value},
+          body: JSON.stringify(body)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          text = res.status === 401 ? 'Enter a valid API key.' : 'Check the values: ' + JSON.stringify(data.detail);
+        } else if (form.dataset.score === 'bmi') {
+          text = 'BMI ' + data.bmi + ' (' + data.category + ')';
+        } else {
+          text = 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
+          tier = data.tier;
+        }
+      } catch (e) { text = 'Request failed.'; }
+      if (submitted === edits) show(text, tier);  // ignore a reply that arrives after an edit
+    });
   }
 </script>
 </body>
