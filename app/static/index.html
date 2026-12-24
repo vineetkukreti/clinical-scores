@@ -22,12 +22,13 @@
   .out { margin-top:14px; padding:10px 12px; border-left:4px solid var(--line); background:var(--bg); border-radius:4px; min-height:1.5em }
   .out.low { border-color:var(--low) } .out.moderate { border-color:var(--moderate) } .out.high { border-color:var(--high) }
   .key { max-width:320px }
+  #m_avpu { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
 </style>
 </head>
 <body>
 <main>
   <h1>Clinical Scores</h1>
-  <div class="muted" style="color:var(--muted)">CURB-65, qSOFA and BMI. Published formulas, nothing is stored.</div>
+  <div class="muted" style="color:var(--muted)">CURB-65, qSOFA, BMI and MEWS. Published formulas, nothing is stored.</div>
   <div class="warn"><strong>Educational demo.</strong> Not a medical device. Do not enter real patient data.</div>
 
   <div class="key"><label>API key <input id="key" type="password" autocomplete="off" placeholder="X-API-Key"></label></div>
@@ -66,6 +67,19 @@
     <button onclick="run('bmi', {weight_kg:n('b_w'), height_cm:n('b_h')}, 'o3')">Calculate</button>
     <div id="o3" class="out"></div>
   </section>
+
+  <section>
+    <h2>MEWS (early warning score)</h2>
+    <div class="grid">
+      <label>Resp. rate (/min)<input id="m_rr" type="number" value="22"></label>
+      <label>Pulse (/min)<input id="m_pulse" type="number" value="112"></label>
+      <label>Systolic BP<input id="m_sbp" type="number" value="95"></label>
+      <label>Temperature (&deg;C)<input id="m_temp" type="number" step="0.1" value="38.5"></label>
+      <label>Consciousness<select id="m_avpu"><option value="alert">Alert</option><option value="voice">Responds to voice</option><option value="pain">Responds to pain</option><option value="unresponsive">Unresponsive</option></select></label>
+    </div>
+    <button onclick="run('mews', {resp_rate:n('m_rr'), pulse:n('m_pulse'), sbp:n('m_sbp'), temperature_c:n('m_temp'), avpu:document.getElementById('m_avpu').value}, 'o4')">Calculate</button>
+    <div id="o4" class="out"></div>
+  </section>
 </main>
 <script>
   const n = id => parseFloat(document.getElementById(id).value);
@@ -84,7 +98,7 @@
       out.className = 'out ' + (data.tier || '');
       out.textContent = kind === 'bmi'
         ? 'BMI ' + data.bmi + ' (' + data.category + ')'
-        : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
+        : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + [data.hint, ...(data.ambiguities || [])].join('. ');
     } catch (e) { out.textContent = 'Request failed.'; }
   }
 </script>
