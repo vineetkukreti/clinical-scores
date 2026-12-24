@@ -21,6 +21,10 @@ report found no rounding rule. Any score for 91.6 is therefore a local choice, a
 If a device or feed sends finer values, round them before calling, using a rule agreed locally,
 and record that rule with the result.
 
+The temperature check is exact, with no tolerance: 38.0000005 is rejected too. Every one-decimal value from
+20.0 to 45.0 passes. A value that has been through arithmetic or 32-bit storage may carry a tiny error
+(38.1 becomes 38.09999847 as a 32-bit float), so round it to one decimal place before calling.
+
 ## Missing or malformed values are rejected
 
 | Input | Why it matters |
@@ -34,6 +38,11 @@ and record that rule with the result.
 The Python function raises `ValueError`; the API returns HTTP 422 without repeating the submitted values.
 The API also limits each vital sign to a plausible range. The Python function does not, so a caller passing
 a temperature in Fahrenheit gets a wrong score, not an error.
+
+The web page follows the same rule. Observations start empty, yes/no findings have no preselected answer, and
+nothing is sent until every field is filled in. SpO2 scale 1 is the only preselected value, because the report
+makes it the scale for everyone without a clinician's decision to use scale 2. Editing a field clears the
+previous result, so a score is never shown beside values it was not calculated from.
 
 ## Cross-check of independent versions (24 December 2026)
 

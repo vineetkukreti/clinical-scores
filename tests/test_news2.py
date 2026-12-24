@@ -105,6 +105,8 @@ def test_hint_separates_zero_from_one_to_four():
         {"sbp": 90.5},
         {"pulse": 90.5},
         {"temperature_c": 38.05},
+        {"temperature_c": 38.0000005},  # just above a band edge: no tolerance
+        {"temperature_c": 35.0000001},
         {"temperature_c": float("nan")},
         {"pulse": float("nan")},
         {"spo2_scale": 3},
@@ -136,7 +138,15 @@ def test_endpoint_rejects_missing_vital_sign(client, missing):
 
 
 @pytest.mark.parametrize(
-    "changes", [{"temperature_c": 38.05}, {"pulse": 90.5}, {"spo2": 101}, {"spo2_scale": 3}, {"consciousness": "drowsy"}]
+    "changes",
+    [
+        {"temperature_c": 38.05},
+        {"temperature_c": 38.0000005},
+        {"pulse": 90.5},
+        {"spo2": 101},
+        {"spo2_scale": 3},
+        {"consciousness": "drowsy"},
+    ],
 )
 def test_endpoint_rejects_invalid_values(client, changes):
     assert client.post("/api/news2", json={**NORMAL, **changes}).status_code == 422

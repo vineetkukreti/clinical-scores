@@ -88,7 +88,9 @@ def _whole(name: str, value: float) -> int:
 
 def _tenths(name: str, value: float) -> int:
     value = number(name, value)
-    if abs(value - round(value, 1)) > 1e-6:
+    # Exact on purpose: a tolerance would let 38.0000005 through as 38.0. round() gives the
+    # nearest float to the one-decimal value, which is also what 38.1 parses to.
+    if value != round(value, 1):
         raise ValueError(f"{name} must have at most one decimal place; the NEWS2 chart defines no score between bands")
     return round(value * 10)
 
