@@ -57,6 +57,11 @@ docker run -p 8000:8000 clinical-scores
 
 ## API
 
+If observations are missing, `POST /api/curb65/range` and `POST /api/qsofa/range` take the same fields as
+the scores below, with any of them omitted or `null`. They return the lowest and highest score still possible
+and whether the risk tier could change; a missing value is never assumed normal.
+See [docs/score-ranges.md](docs/score-ranges.md).
+
 | Method | Path | Body |
 |--------|------|------|
 | GET  | `/health` | — |
