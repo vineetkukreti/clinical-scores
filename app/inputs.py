@@ -1,0 +1,49 @@
+"""Input checks for the pure score functions.
+
+Every comparison with NaN is False, so an unchecked missing value would score as
+"criterion not met" and make an unassessed patient look low risk. These helpers
+reject such values instead of imputing them.
+"""
+
+from __future__ import annotations
+
+import math
+from numbers import Real
+
+
+class InvalidInputError(ValueError):
+    """A score input is missing or unusable, so no score can be given."""
+
+    def __init__(self, field: str, reason: str):
+        self.field = field
+        super().__init__(f"{field}: {reason}")
+
+
+def number(field: str, value: object, *, allow_zero: bool = True) -> float:
+    """Return value as a finite, non-negative float, or raise InvalidInputError.
+
+    Negative values are rejected because no input here can be negative and
+    sentinels such as -1 or -999 are commonly used to encode "missing".
+    """
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise InvalidInputError(field, "a number is required")
+    result = float(value)
+    if not math.isfinite(result):
+        raise InvalidInputError(field, "value is missing or not finite")
+    if result < 0 or (result == 0 and not allow_zero):
+        raise InvalidInputError(field, "must be zero or more" if allow_zero else "must be greater than zero")
+    return result
+
+
+def flag(field: str, value: object) -> bool:
+    """Return value as a bool, or raise InvalidInputError.
+
+    Accepts anything equal to True or False (so 0/1 and numpy booleans work) but
+    not None, NaN or strings: an unassessed finding is not an absent finding.
+    """
+    try:
+        if value == True or value == False:  # noqa: E712
+            return bool(value)
+    except (TypeError, ValueError):  # e.g. pandas.NA, arrays
+        pass
+    raise InvalidInputError(field, "true or false is required")
