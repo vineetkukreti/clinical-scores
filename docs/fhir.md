@@ -1,6 +1,6 @@
 # Scores from FHIR R4 Observations
 
-`app/fhir.py` turns a FHIR R4 Bundle for one patient into qSOFA, CURB-65 or BMI.
+`app/fhir.py` turns a FHIR R4 Bundle for one patient into NEWS2, qSOFA, CURB-65 or BMI.
 The tests use synthetic bundles only. They show that the code follows the rules
 below, and say nothing about clinical performance. It has not been tested against a
 real EHR or a FHIR server.
@@ -26,7 +26,8 @@ out = qsofa_from_bundle(
 | `missing` | each input that stopped the score, with a reason |
 | `issues` | each observation that was skipped, with a reason, even if the score is complete |
 
-`missing` reasons are `not_found`, `stale`, `unusable` and `conflicting`. No partial
+`missing` reasons are `not_found`, `stale`, `unusable` and `conflicting`, plus `between_chart_bands` and
+`under_16` for NEWS2. No partial
 score is given, even when the available inputs would already be enough for a positive one.
 
 `max_age` has no default because the acceptable age of a reading is a local clinical decision.
@@ -38,6 +39,9 @@ score is given, even when the available inputs would already be enough for a pos
 | Respiratory rate | 9279-1 | `/min`, `{breaths}/min` |
 | Systolic BP | 8480-6, alone or in panel 85354-9 | `mm[Hg]` |
 | Diastolic BP | 8462-4, alone or in panel 85354-9 | `mm[Hg]` |
+| Pulse | 8867-4 | `/min`, `{beats}/min` |
+| SpO2 | 59408-5, or 2708-6 (see NEWS2 below) | `%` |
+| Temperature | 8310-5 | `Cel` |
 | GCS total | 9269-2 | `{score}`, `1` |
 | Urea | 22664-7 | `mmol/L` |
 | Urea nitrogen | 14937-7 | `mmol/L` (equal to urea in mmol/L) |
@@ -60,6 +64,51 @@ Rounded US versions of the rule (such as > 19 mg/dL) can differ close to that po
 derived from GCS. Pass it as `Reading(value, observed_at, source)`.
 
 **Age** needs a full `Patient.birthDate`. A year or year and month is not enough.
+
+## NEWS2
+
+```python
+out = news2_from_bundle(bundle, as_of=as_of, max_age=max_age, spo2_scale=1)
+```
+
+`max_age` needs `resp_rate`, `spo2`, `on_oxygen`, `sbp`, `pulse`, `consciousness` and `temperature_c`.
+
+**SpO2 scale** must be stated on every call and is never inferred from the readings. Use 2 only on the decision
+of a competent clinical decision maker for confirmed hypercapnic respiratory failure, otherwise 1. `None` means
+nobody has decided, and leaves the score incomplete. A scale recorded in the bundle is not read.
+
+**Consciousness** is an Observation with SNOMED CT code 1104441000000107 (ACVPU scale) and one of these in
+`valueCodeableConcept`:
+
+| SNOMED CT | Display | NEWS2 |
+|-----------|---------|-------|
+| 248234008 | Mentally alert | `alert` |
+| 130987000 | Acute confusion | `confusion` |
+| 300202002 | Responds to voice | `voice` |
+| 450847001 | Responds to pain | `pain` |
+| 422768004 | Unresponsive | `unresponsive` |
+
+It is not derived from anything else. A GCS below 15 does not say which level applies or whether the change is
+new. The answers to LOINC 80288-4 include "Confused" without saying whether it is new, and those to 67775-7 have
+no confusion option, so "Alert" there could hide it.
+
+**Air or oxygen** is an Observation whose *code* is the finding: 722742002 (Breathing room air) or 371825009
+(Patient on oxygen). If neither is present the score is incomplete; air is never assumed. One that also has a
+value is skipped (`unexpected_value`), because the value could negate the code.
+
+**SpO2** means pulse oximetry. FHIR R4 requires 2708-6 on every SpO2 vital sign and allows 59408-5 beside it, so
+both on one Observation is accepted. But 2708-6 alone can also be a blood gas result, so it counts only with the
+`vital-signs` category that FHIR requires (`not_pulse_oximetry` otherwise).
+
+**Values between chart bands**, such as SpO2 91.6%, give `between_chart_bands`, as explained in
+[news2.md](news2.md). An older reading is not used instead, because that would hide a genuine newer one.
+Fahrenheit is not accepted for the same reason: 101 °F is 38.33 °C, and the chart has no rounding rule.
+
+**Age.** NEWS2 is not for people under 16. If `Patient.birthDate` shows this, or is present but unusable, there
+is no score. Without a birth date the caller must check. Pregnancy is never checked.
+
+**Timing.** Each reading is checked against its own `max_age`, not against the others, so SpO2 and oxygen status
+may come from different times. Compare `observed_at` in `inputs` if that matters.
 
 ## Which observations are used
 
@@ -98,7 +147,7 @@ All others are skipped:
 - If `issued` is absent, the adapter cannot tell when a result became available.
 - An amended result replaces the original in most servers. Scoring a past `as_of` then finds
   the amendment `issued` too late and skips it; the original value cannot be recovered.
-- The adapter does not check adult age, suspected infection or pneumonia. The caller must
+- Apart from the NEWS2 age check, the adapter does not check adult age, suspected infection or pneumonia. The caller must
   confirm that the score applies.
 
 ## Sources
@@ -106,6 +155,17 @@ All others are skipped:
 - FHIR R4 [Observation](https://hl7.org/fhir/R4/observation.html),
   [vital signs](https://hl7.org/fhir/R4/observation-vitalsigns.html) and
   [Glasgow example](https://hl7.org/fhir/R4/observation-example-glasgow.html)
+- NEWS2: RCP 2017, as cited in [news2.md](news2.md)
+- ACVPU and oxygen codes: HL7 UK value sets `https://fhir.hl7.org.uk/ValueSet/UKCore-ACVPU` (0.2.0, draft) and
+  `https://fhir.hl7.org.uk/ValueSet/UKCore-InspiredOxygen` (2.1.1, active), read from the package
+  [fhir.r4.ukcore.stu3.currentbuild](https://packages.simplifier.net/fhir.r4.ukcore.stu3.currentbuild) 0.31.1-pre-release.
+  These are UK profiles, and the ACVPU one is still a draft. The NHS
+  [ACVPU](https://nhsconnect.github.io/FHIR-NEWS2/news2_acvpu_guidance.html) and
+  [inspired oxygen](https://nhsconnect.github.io/FHIR-NEWS2/news2_inspiredoxygen_guidance.html) guidance (STU3, 2019)
+  describes the same structure
+- Displays of the SNOMED CT codes, and the LOINC codes 8867-4, 2708-6, 59408-5, 8310-5, 80288-4 and 67775-7, were
+  looked up on HL7's server `tx.fhir.org` on 25 December 2026 (SNOMED CT International 2026-07-01, LOINC 2.83).
+  loinc.org refused automated access, so its own pages for these six were not read
 - LOINC [22664-7](https://loinc.org/22664-7), [3091-6](https://loinc.org/3091-6),
   [3094-0](https://loinc.org/3094-0), [14937-7](https://loinc.org/14937-7)
 - [Urea and urea nitrogen conversion](https://en.wikipedia.org/wiki/Blood_urea_nitrogen)

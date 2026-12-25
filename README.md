@@ -61,9 +61,10 @@ docker run -p 8000:8000 clinical-scores
 
 ## FHIR R4 input
 
-`app/fhir.py` computes qSOFA, CURB-65 and BMI from a Bundle of LOINC-coded Observations.
+`app/fhir.py` computes NEWS2, qSOFA, CURB-65 and BMI from a Bundle of coded Observations.
 You set how old each reading may be. If an input is missing, stale or unusable, the
 result is `incomplete` with the reason, never a score built on a guessed value.
+For NEWS2 you must also state the SpO2 scale; it is never inferred.
 It is a Python library only, with no HTTP endpoint. See [docs/fhir.md](docs/fhir.md).
 
 ## Configuration

@@ -1,7 +1,7 @@
 """Score inputs from a FHIR R4 Bundle, with explicit missingness and freshness.
 
-`qsofa_from_bundle`, `curb65_from_bundle` and `bmi_from_bundle` read LOINC-coded
-Observations for ONE patient and return either a complete score or
+`news2_from_bundle`, `qsofa_from_bundle`, `curb65_from_bundle` and `bmi_from_bundle`
+read coded Observations for ONE patient and return either a complete score or
 `{"status": "incomplete", "result": None, ...}` naming each input that could not be
 used. Values are never imputed. Pure functions: no I/O, no storage.
 
@@ -22,7 +22,9 @@ from typing import Any, Optional
 from . import scores
 
 LOINC = "http://loinc.org"
+SNOMED = "http://snomed.info/sct"
 UCUM = "http://unitsofmeasure.org"
+OBSERVATION_CATEGORY = "http://terminology.hl7.org/CodeSystem/observation-category"
 BP_PANEL = "85354-9"
 USABLE_STATUSES = frozenset({"final", "amended", "corrected"})
 # Not "history" (contains superseded versions) or request/response bundles.
@@ -57,6 +59,7 @@ class _Input:
     high: float
     positive: bool = False
     integer: bool = False
+    synonyms: bool = False  # the codes name one measurement, so an Observation may carry several
 
 
 # Ranges match the request models in app/main.py (checked by a test).
@@ -64,6 +67,11 @@ _INPUTS: dict[str, _Input] = {
     "resp_rate": _Input({"9279-1": {"/min": 1, "{breaths}/min": 1}}, 0, 100),
     "sbp": _Input({"8480-6": {"mm[Hg]": 1}}, 30, 300),
     "dbp": _Input({"8462-4": {"mm[Hg]": 1}}, 10, 200),
+    "pulse": _Input({"8867-4": {"/min": 1, "{beats}/min": 1}}, 0, 300),
+    # FHIR R4 requires 2708-6 on every SpO2 vital sign and allows 59408-5 beside it.
+    "spo2": _Input({"59408-5": {"%": 1}, "2708-6": {"%": 1}}, 0, 100, synonyms=True),
+    # Not [degF]: the converted value rarely has one decimal place, and NEWS2 has no rounding rule.
+    "temperature_c": _Input({"8310-5": {"Cel": 1}}, 20, 45),
     "gcs": _Input({"9269-2": {"{score}": 1, "1": 1}}, 3, 15, integer=True),
     "urea_mmol_l": _Input(
         {
@@ -80,6 +88,19 @@ _INPUTS: dict[str, _Input] = {
 }
 _INPUT_FOR_CODE = {code: name for name, spec in _INPUTS.items() for code in spec.codes}
 
+# SNOMED CT codes from the UK Core value sets UKCore-ACVPU and UKCore-InspiredOxygen.
+ACVPU = "1104441000000107"
+_ACVPU_ANSWERS = {
+    "248234008": "alert",
+    "130987000": "confusion",  # "Acute confusion", i.e. new
+    "300202002": "voice",
+    "450847001": "pain",
+    "422768004": "unresponsive",
+}
+# The code itself is the finding; these Observations have no value.
+_ON_OXYGEN = {"722742002": False, "371825009": True}
+_CODED_INPUTS = ("consciousness", "on_oxygen")
+
 
 class _Unusable(Exception):
     """An observation that must not be scored; the message is a reason code."""
@@ -89,10 +110,9 @@ def _dicts(value: Any) -> list[dict]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
-def _loinc_codes(element: dict) -> set[str]:
-    concept = element.get("code")
+def _codes(concept: Any, system: str) -> set[str]:
     codings = _dicts(concept.get("coding")) if isinstance(concept, dict) else []
-    return {c["code"] for c in codings if c.get("system") == LOINC and isinstance(c.get("code"), str)}
+    return {c["code"] for c in codings if c.get("system") == system and isinstance(c.get("code"), str)}
 
 
 def _resolve(reference: str, full_url: Any) -> str:
@@ -130,8 +150,14 @@ def _observed_at(obs: dict, as_of: datetime) -> datetime:
     return observed
 
 
-def _quantity(name: str, code: str, element: dict) -> tuple[float, dict]:
+def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
     """Return the value in the score's unit, plus the original value and unit."""
+    spec = _INPUTS[name]
+    if len(codes) != 1 and not (spec.synonyms and codes <= spec.codes.keys()):
+        raise _Unusable("ambiguous_code")
+    code = next(c for c in spec.codes if c in codes)
+    if codes == {"2708-6"} and "vital-signs" not in _categories(element):
+        raise _Unusable("not_pulse_oximetry")  # also the code for a blood gas result
     quantity = element.get("valueQuantity")
     if element.get("dataAbsentReason") is not None or not isinstance(quantity, dict):
         raise _Unusable("no_value")
@@ -140,7 +166,7 @@ def _quantity(name: str, code: str, element: dict) -> tuple[float, dict]:
     raw = quantity.get("value")
     if isinstance(raw, bool) or not isinstance(raw, (Real, Decimal)):
         raise _Unusable("no_value")
-    spec, unit = _INPUTS[name], quantity.get("code")
+    unit = quantity.get("code")
     factors = spec.codes[code]
     if quantity.get("system") != UCUM or not isinstance(unit, str) or unit not in factors:
         raise _Unusable("unsupported_unit")
@@ -155,17 +181,48 @@ def _quantity(name: str, code: str, element: dict) -> tuple[float, dict]:
     return value, {"value": float(raw), "unit": unit, "loinc": code}
 
 
+def _categories(obs: dict) -> set[str]:
+    return {code for concept in _dicts(obs.get("category")) for code in _codes(concept, OBSERVATION_CATEGORY)}
+
+
+def _finding(name: str, codes: set[str], obs: dict) -> tuple[str | bool, dict]:
+    """Return a coded NEWS2 finding, plus the SNOMED CT code it came from."""
+    if obs.get("dataAbsentReason") is not None:
+        raise _Unusable("no_value")
+    if name == "on_oxygen":
+        # A value could negate or qualify the code, e.g. "Patient on oxygen" = false.
+        if any(key.startswith("value") and obs[key] is not None for key in obs):
+            raise _Unusable("unexpected_value")
+        answers, given = _ON_OXYGEN, codes
+        if len(given) != 1:
+            raise _Unusable("ambiguous_code")
+    else:
+        if obs.get("valueCodeableConcept") is None:
+            raise _Unusable("no_value")
+        answers = _ACVPU_ANSWERS
+        given = _codes(obs["valueCodeableConcept"], SNOMED) & answers.keys()
+        if len(given) != 1:
+            raise _Unusable("ambiguous_value" if given else "unsupported_value")
+    (code,) = given
+    return answers[code], {"system": SNOMED, "code": code}
+
+
 def _measurements(obs: dict) -> list[tuple[str, set[str], dict]]:
     """List (input name, matching codes, element holding the value) in an Observation."""
-    codes = _loinc_codes(obs)
+    codes = _codes(obs.get("code"), LOINC)
     elements = [(codes, obs)]
     if BP_PANEL in codes:
-        elements += [(_loinc_codes(c), c) for c in _dicts(obs.get("component"))]
+        elements += [(_codes(c.get("code"), LOINC), c) for c in _dicts(obs.get("component"))]
     found = []
     for element_codes, element in elements:
         known = element_codes & _INPUT_FOR_CODE.keys()
         for name in sorted({_INPUT_FOR_CODE[c] for c in known}):
             found.append((name, known, element))
+    snomed = _codes(obs.get("code"), SNOMED)
+    if ACVPU in snomed:
+        found.append(("consciousness", {ACVPU}, obs))
+    if oxygen := snomed & _ON_OXYGEN.keys():
+        found.append(("on_oxygen", oxygen, obs))
     return found
 
 
@@ -182,7 +239,7 @@ class _Chart:
         if any(link.get("relation") in OTHER_PAGES for link in _dicts(bundle.get("link"))):
             raise ValueError("Bundle has further pages; merge every page before scoring")
         self.as_of = as_of
-        self.readings: dict[str, list[dict]] = {name: [] for name in _INPUTS}
+        self.readings: dict[str, list[dict]] = {name: [] for name in (*_INPUTS, *_CODED_INPUTS)}
         self.issues: list[dict] = []
         self._subjects: set[str] = set()
         self._patients: list[tuple[Any, dict]] = []
@@ -213,10 +270,9 @@ class _Chart:
                 self._subjects.add(_resolve(reference, full_url))
                 if obs.get("modifierExtension") or element.get("modifierExtension"):
                     raise _Unusable("unknown_modifier_extension")
-                if len(codes) != 1:
-                    raise _Unusable("ambiguous_code")
                 observed = _observed_at(obs, self.as_of)
-                value, original = _quantity(name, next(iter(codes)), element)
+                read = _finding if name in _CODED_INPUTS else _quantity
+                value, original = read(name, codes, element)
             except _Unusable as exc:
                 self.issues.append({"input": name, "source": source, "reason": str(exc)})
             else:
@@ -300,6 +356,59 @@ def _finish(chart: _Chart, found: dict[str, dict | str], score: Callable[[dict[s
         "missing": missing,
         "issues": [issue for issue in chart.issues if issue["input"] in found],
     }
+
+
+def _on_news2_chart(name: str, item: dict | str) -> dict | str:
+    """Refuse a value between two chart bands, using the check that news2() itself applies.
+
+    This looks at the chosen reading only. Skipping to an older reading would hide a
+    genuine newer measurement, which is worse than giving no score.
+    """
+    if isinstance(item, dict):
+        try:
+            (scores._tenths if name == "temperature_c" else scores._whole)(name, item["value"])
+        except ValueError:
+            return "between_chart_bands"
+    return item
+
+
+def news2_from_bundle(
+    bundle: Mapping[str, Any],
+    *,
+    as_of: datetime,
+    max_age: Mapping[str, timedelta],
+    spo2_scale: Optional[int],
+) -> dict:
+    """NEWS2 from six vital signs and whether the patient is on oxygen.
+
+    Royal College of Physicians. National Early Warning Score (NEWS) 2. London: RCP, 2017.
+    ISBN 978-1-86016-682-2.
+
+    `spo2_scale` must always be stated, and is never inferred from the readings: 2 only if a
+    competent clinical decision maker has prescribed the 88-92% target for confirmed
+    hypercapnic respiratory failure, otherwise 1. Pass None if nobody has decided; the score
+    is then incomplete.
+    `max_age` needs resp_rate, spo2, on_oxygen, sbp, pulse, consciousness and temperature_c.
+
+    No score is given if Patient.birthDate shows an age under 16 or cannot be read. If there
+    is no birth date, the caller must check age, and must always check for pregnancy.
+    """
+    if spo2_scale is not None and (isinstance(spo2_scale, bool) or spo2_scale not in (1, 2)):
+        raise ValueError("spo2_scale must be 1, 2 or None")
+    vitals = ("resp_rate", "spo2", "sbp", "pulse", "temperature_c")
+    _check_max_age(max_age, (*vitals, *_CODED_INPUTS))
+    chart = _Chart(bundle, as_of)
+    found = {name: _on_news2_chart(name, chart.latest(name, max_age[name])) for name in vitals}
+    found |= {name: chart.latest(name, max_age[name]) for name in _CODED_INPUTS}
+    found["spo2_scale"] = (
+        "not_found"
+        if spo2_scale is None
+        else {"value": spo2_scale, "observed_at": None, "source": "caller", "original": None}
+    )
+    age = chart.age()
+    if age != "not_found":
+        found["age"] = "under_16" if isinstance(age, dict) and age["value"] < 16 else age
+    return _finish(chart, found, lambda v: scores.news2(**{k: x for k, x in v.items() if k != "age"}))
 
 
 def qsofa_from_bundle(bundle: Mapping[str, Any], *, as_of: datetime, max_age: Mapping[str, timedelta]) -> dict:

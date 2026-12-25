@@ -213,6 +213,16 @@ def test_impossible_gcs_is_rejected(gcs):
     assert missing(qsofa(vital("resp_rate", 18), vital("sbp", 120), vital("gcs", gcs))) == {"gcs": "unusable"}
 
 
+def test_lowest_and_highest_gcs_are_scored():
+    for gcs, score in ((3, 1), (15, 0)):
+        assert qsofa(vital("resp_rate", 18), vital("sbp", 120), vital("gcs", gcs))["result"]["score"] == score
+
+
+def test_zero_weight_is_rejected():
+    b = bundle(vital("weight_kg", 0), vital("height_cm", 170))
+    assert missing(fhir.bmi_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)) == {"weight_kg": "unusable"}
+
+
 def test_non_loinc_code_is_not_matched():
     other = vital("resp_rate", 18) | {"code": {"coding": [{"system": "http://example.org", "code": "9279-1"}]}}
     assert missing(qsofa(other, *rest())) == {"resp_rate": "not_found"}
