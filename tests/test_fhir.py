@@ -1,0 +1,385 @@
+"""FHIR adapter tests. All bundles are synthetic."""
+
+import json
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+import pytest
+from pydantic import ValidationError
+
+from app import fhir, main
+
+AS_OF = datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc)
+HOUR = timedelta(hours=1)
+MAX_AGE = dict.fromkeys([*fhir._INPUTS, "confusion"], HOUR)
+CODES = {
+    "resp_rate": ("9279-1", "/min"),
+    "sbp": ("8480-6", "mm[Hg]"),
+    "dbp": ("8462-4", "mm[Hg]"),
+    "gcs": ("9269-2", "{score}"),
+    "weight_kg": ("29463-7", "kg"),
+    "height_cm": ("8302-2", "cm"),
+}
+
+
+def coded(code):
+    return {"coding": [{"system": fhir.LOINC, "code": code}]}
+
+
+def qty(value, unit):
+    return {"value": value, "system": fhir.UCUM, "code": unit}
+
+
+def obs(code, value, unit, minutes_ago=10, **extra):
+    return {
+        "resourceType": "Observation",
+        "id": f"{code}-{minutes_ago}",
+        "status": "final",
+        "code": coded(code),
+        "subject": {"reference": "Patient/synthetic"},
+        "effectiveDateTime": (AS_OF - timedelta(minutes=minutes_ago)).isoformat(),
+        "valueQuantity": qty(value, unit),
+        **extra,
+    }
+
+
+def vital(name, value, minutes_ago=10, **extra):
+    code, unit = CODES[name]
+    return obs(code, value, unit, minutes_ago, **extra)
+
+
+def bundle(*resources, **extra):
+    return {"resourceType": "Bundle", "type": "collection", "entry": [{"resource": r} for r in resources], **extra}
+
+
+def patient(born="1950-01-10", id="synthetic"):
+    return {"resourceType": "Patient", "id": id, "birthDate": born}
+
+
+def qsofa(*resources, as_of=AS_OF, max_age=MAX_AGE, **extra):
+    return fhir.qsofa_from_bundle(bundle(*resources, **extra), as_of=as_of, max_age=max_age)
+
+
+def rest():
+    """Normal systolic BP and GCS, so a test can vary respiratory rate alone."""
+    return [vital("sbp", 120), vital("gcs", 15)]
+
+
+def missing(out):
+    assert (out["status"] == "incomplete") is bool(out["missing"])
+    assert (out["result"] is None) is bool(out["missing"])
+    return {m["input"]: m["reason"] for m in out["missing"]}
+
+
+def curb(urea, *, born="1950-01-10", confusion=fhir.Reading(False, AS_OF, "clinician entry")):
+    panel = obs("85354-9", 0, "")
+    del panel["valueQuantity"]
+    panel["component"] = [
+        {"code": coded("8480-6"), "valueQuantity": qty(120, "mm[Hg]")},
+        {"code": coded("8462-4"), "valueQuantity": qty(80, "mm[Hg]")},
+    ]
+    return fhir.curb65_from_bundle(
+        bundle(patient(born), panel, vital("resp_rate", 18), urea), as_of=AS_OF, max_age=MAX_AGE, confusion=confusion
+    )
+
+
+# --- complete scores ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "rr, sbp, gcs, score", [(21, 101, 15, 0), (22, 101, 15, 1), (21, 100, 15, 1), (21, 101, 14, 1), (22, 100, 14, 3)]
+)
+def test_qsofa_band_edges(rr, sbp, gcs, score):
+    out = qsofa(vital("resp_rate", rr), vital("sbp", sbp), vital("gcs", gcs))
+    assert out["status"] == "complete" and out["result"]["score"] == score
+
+
+def test_every_input_carries_time_and_source_and_output_is_json():
+    out = qsofa(vital("resp_rate", 18), *rest())
+    assert out["inputs"]["resp_rate"] == {
+        "value": 18.0,
+        "observed_at": "2026-01-10T11:50:00+00:00",
+        "source": "Observation/9279-1-10",
+        "original": {"value": 18.0, "unit": "/min", "loinc": "9279-1"},
+    }
+    json.dumps(out)
+
+
+def test_curb65_reads_bp_panel_age_and_urea():
+    out = curb(obs("22664-7", 7.1, "mmol/L"))
+    assert out["status"] == "complete" and out["result"]["score"] == 2  # urea and age
+    assert out["inputs"]["age"]["value"] == 76
+
+
+@pytest.mark.parametrize("born, age, point", [("1961-01-10", 65, True), ("1961-01-11", 64, False)])
+def test_age_turns_65_on_the_birthday(born, age, point):
+    out = curb(obs("22664-7", 5, "mmol/L"), born=born)
+    assert out["inputs"]["age"]["value"] == age
+    assert out["result"]["criteria"]["age_65_or_more"] is point
+
+
+# --- units -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "code, value, unit, mmol, point",
+    [
+        ("22664-7", 7, "mmol/L", 7.0, False),
+        ("14937-7", 7.1, "mmol/L", 7.1, True),
+        ("3094-0", 28.014, "mg/dL", 10.0, True),
+        ("3091-6", 60.056, "mg/dL", 10.0, True),
+        # Same number and unit, different analyte, different CURB-65 point.
+        ("3094-0", 30, "mg/dL", 10.709, True),
+        ("3091-6", 30, "mg/dL", 4.995, False),
+    ],
+)
+def test_urea_and_urea_nitrogen_are_not_interchangeable(code, value, unit, mmol, point):
+    out = curb(obs(code, value, unit))
+    assert out["inputs"]["urea_mmol_l"]["value"] == pytest.approx(mmol, abs=0.001)
+    assert out["result"]["criteria"]["urea_over_7"] is point
+
+
+@pytest.mark.parametrize(
+    "weight, w_unit, height, h_unit",
+    [(70, "kg", 170, "cm"), (70000, "g", 1.7, "m"), (154.3236, "[lb_av]", 66.92913, "[in_i]")],
+)
+def test_bmi_unit_conversion(weight, w_unit, height, h_unit):
+    resources = obs("29463-7", weight, w_unit), obs("8302-2", height, h_unit)
+    out = fhir.bmi_from_bundle(bundle(*resources), as_of=AS_OF, max_age=MAX_AGE)
+    assert out["result"]["bmi"] == 24.2
+
+
+def test_decimal_values_are_accepted():
+    assert qsofa(vital("resp_rate", Decimal("22.0")), *rest())["result"]["score"] == 1
+
+
+# --- missing, stale and unusable data never become a score --------------------
+
+
+@pytest.mark.parametrize("absent", ["resp_rate", "sbp", "gcs"])
+def test_missing_input_is_incomplete_even_if_already_positive(absent):
+    values = {"resp_rate": 30, "sbp": 80, "gcs": 9}
+    out = qsofa(*[vital(n, v) for n, v in values.items() if n != absent])
+    assert missing(out) == {absent: "not_found"}
+
+
+def test_freshness_limit_is_inclusive():
+    assert missing(qsofa(vital("resp_rate", 18, 60), *rest())) == {}
+    assert missing(qsofa(vital("resp_rate", 18, 61), *rest())) == {"resp_rate": "stale"}
+
+
+def test_freshness_compares_instants_across_offsets():
+    late = vital("resp_rate", 18, effectiveDateTime="2026-01-10T17:20:00+05:30")  # 11:50Z
+    assert missing(qsofa(late, *rest())) == {}
+
+
+@pytest.mark.parametrize(
+    "change, reason",
+    [
+        ({"status": "entered-in-error"}, "status_not_final"),
+        ({"status": "preliminary"}, "status_not_final"),
+        ({"subject": None}, "no_subject"),
+        ({"modifierExtension": [{"url": "http://example.org/negated"}]}, "unknown_modifier_extension"),
+        ({"effectiveDateTime": "2026-01-10"}, "no_exact_observation_time"),
+        ({"effectiveDateTime": "2026-01-10T11:50:00"}, "no_exact_observation_time"),
+        ({"effectiveDateTime": None}, "no_exact_observation_time"),
+        ({"effectiveDateTime": "2026-01-10T12:00:01Z"}, "observed_after_as_of"),
+        ({"issued": "2026-01-10T12:00:01Z"}, "issued_after_as_of"),
+        ({"issued": "yesterday"}, "invalid_issued_time"),
+        ({"valueQuantity": None}, "no_value"),
+        ({"dataAbsentReason": {"text": "refused"}}, "no_value"),
+        ({"valueQuantity": qty(True, "/min")}, "no_value"),
+        ({"valueQuantity": qty("18", "/min")}, "no_value"),
+        ({"valueQuantity": {**qty(18, "/min"), "comparator": ">"}}, "inexact_value"),
+        ({"valueQuantity": qty(18, "/s")}, "unsupported_unit"),
+        ({"valueQuantity": {"value": 18, "unit": "/min"}}, "unsupported_unit"),
+        ({"valueQuantity": qty(float("nan"), "/min")}, "out_of_range"),
+        ({"valueQuantity": qty(-1, "/min")}, "out_of_range"),
+        ({"valueQuantity": qty(10**400, "/min")}, "out_of_range"),
+    ],
+)
+def test_unusable_observation_is_reported_not_scored(change, reason):
+    out = qsofa(vital("resp_rate", 18, **change), *rest())
+    assert missing(out) == {"resp_rate": "unusable"}
+    assert out["issues"] == [{"input": "resp_rate", "source": "Observation/9279-1-10", "reason": reason}]
+
+
+@pytest.mark.parametrize("gcs", [2, 16, 14.5])
+def test_impossible_gcs_is_rejected(gcs):
+    assert missing(qsofa(vital("resp_rate", 18), vital("sbp", 120), vital("gcs", gcs))) == {"gcs": "unusable"}
+
+
+def test_non_loinc_code_is_not_matched():
+    other = vital("resp_rate", 18) | {"code": {"coding": [{"system": "http://example.org", "code": "9279-1"}]}}
+    assert missing(qsofa(other, *rest())) == {"resp_rate": "not_found"}
+
+
+def test_result_coded_as_both_urea_and_urea_nitrogen_is_rejected():
+    both = {"coding": coded("3094-0")["coding"] + coded("3091-6")["coding"]}
+    out = curb(obs("3094-0", 30, "mg/dL") | {"code": both})
+    assert missing(out) == {"urea_mmol_l": "unusable"}
+    assert [i["reason"] for i in out["issues"]] == ["ambiguous_code"]
+
+
+# --- choosing between readings -----------------------------------------------
+
+
+def test_latest_usable_reading_wins_in_any_order():
+    readings = [vital("resp_rate", 30, 50), vital("resp_rate", 18, 5), vital("resp_rate", 28, 20)]
+    for order in (readings, readings[::-1]):
+        assert qsofa(*order, *rest())["inputs"]["resp_rate"]["value"] == 18
+
+
+def test_fallback_past_an_unusable_newer_reading_is_disclosed():
+    out = qsofa(vital("resp_rate", 24, 20), vital("resp_rate", 18, 5, status="entered-in-error"), *rest())
+    assert out["inputs"]["resp_rate"]["value"] == 24
+    assert out["issues"][0]["source"] == "Observation/9279-1-5"
+
+
+def test_different_values_at_the_same_time_conflict():
+    pair = [vital("resp_rate", 18), vital("resp_rate", 24)]
+    assert missing(qsofa(*pair, *rest())) == {"resp_rate": "conflicting"}
+    assert missing(qsofa(pair[0], pair[0], *rest())) == {}
+
+
+def test_tiny_difference_across_a_threshold_conflicts_in_any_order():
+    readings = [vital("sbp", 100), vital("sbp", 100.00000001)]  # one scores a point, the other does not
+    for order in (readings, readings[::-1]):
+        assert missing(qsofa(vital("resp_rate", 18), vital("gcs", 15), *order)) == {"sbp": "conflicting"}
+
+
+def test_later_data_never_changes_an_earlier_score():
+    past = [vital("resp_rate", 18), *rest()]
+    later = vital("resp_rate", 40, -5)
+    before, after = qsofa(*past), qsofa(*past, later)
+    assert (before["result"], before["inputs"]) == (after["result"], after["inputs"])
+
+
+# --- confusion and age are never guessed --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "reading, reason",
+    [
+        (None, "not_found"),
+        (fhir.Reading(None, AS_OF, "x"), "unusable"),
+        (fhir.Reading(True, AS_OF, ""), "unusable"),
+        (fhir.Reading(True, AS_OF.replace(tzinfo=None), "x"), "unusable"),
+        (fhir.Reading(True, AS_OF + HOUR, "x"), "unusable"),
+        (fhir.Reading(True, AS_OF - 2 * HOUR, "x"), "stale"),
+    ],
+)
+def test_confusion_needs_a_fresh_explicit_reading(reading, reason):
+    assert missing(curb(obs("22664-7", 5, "mmol/L"), confusion=reading)) == {"confusion": reason}
+
+
+@pytest.mark.parametrize(
+    "born, reason",
+    [(None, "not_found"), ("1961", "unusable"), ("1961-01", "unusable"), ("2027-01-01", "unusable")],
+)
+def test_age_needs_a_full_past_birth_date(born, reason):
+    assert missing(curb(obs("22664-7", 5, "mmol/L"), born=born)) == {"age": reason}
+
+
+# --- bundles that must be refused ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "resources, extra, message",
+    [
+        ([vital("resp_rate", 18), vital("sbp", 120, subject={"reference": "Patient/other"})], {}, "more than one"),
+        ([patient(), patient(id="other")], {}, "more than one"),
+        ([patient(id="other"), vital("resp_rate", 18)], {}, "does not match"),
+        ([], {"type": "history"}, "Bundle.type"),
+        ([], {"link": [{"relation": "next", "url": "http://example.org"}]}, "further pages"),
+        ([], {"link": [{"relation": "previous", "url": "http://example.org"}]}, "further pages"),
+        ([], {"link": [{"relation": "prev", "url": "http://example.org"}]}, "further pages"),
+        ([], {"resourceType": "Patient"}, "Bundle is required"),
+    ],
+)
+def test_unsafe_bundles_raise(resources, extra, message):
+    with pytest.raises(ValueError, match=message):
+        qsofa(*resources, **extra)
+
+
+def test_patient_matches_by_full_url():
+    ref = {"reference": "urn:uuid:1"}
+    b = bundle(patient(), *[{**r, "subject": ref} for r in (vital("resp_rate", 18), *rest())])
+    b["entry"][0]["fullUrl"] = "urn:uuid:1"
+    assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+def two_server_bundle(patient_url, observation_url, reference):
+    resources = [{**r, "subject": {"reference": reference}} for r in (vital("resp_rate", 18), *rest())]
+    b = bundle(patient(), *resources)
+    for entry, url in zip(b["entry"], [patient_url] + [observation_url] * 3):
+        if url:
+            entry["fullUrl"] = url
+    return b
+
+
+A, B = "https://a.example/fhir", "https://b.example/fhir"
+
+
+# The same id on two servers is two people. A relative reference belongs to the server of its own entry.
+@pytest.mark.parametrize(
+    "patient_url, observation_url, reference",
+    [
+        (f"{A}/Patient/synthetic", None, f"{B}/Patient/synthetic"),
+        (f"{A}/Patient/synthetic", f"{B}/Observation/1", "Patient/synthetic"),
+        (None, None, f"{B}/Patient/synthetic"),  # nothing says which server the Patient came from
+    ],
+)
+def test_same_patient_id_on_another_server_is_refused(patient_url, observation_url, reference):
+    with pytest.raises(ValueError, match="does not match"):
+        fhir.qsofa_from_bundle(
+            two_server_bundle(patient_url, observation_url, reference), as_of=AS_OF, max_age=MAX_AGE
+        )
+
+
+@pytest.mark.parametrize(
+    "patient_url, observation_url, reference",
+    [
+        (f"{A}/Patient/synthetic", f"{A}/Observation/1", "Patient/synthetic"),
+        (f"{A}/Patient/synthetic", f"{A}/Observation/1", f"{A}/Patient/synthetic"),
+        (f"{A}/Patient/synthetic", None, "Patient/synthetic"),
+        (None, None, "Patient/synthetic"),
+    ],
+)
+def test_patient_matches_on_the_same_server(patient_url, observation_url, reference):
+    b = two_server_bundle(patient_url, observation_url, reference)
+    assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+def test_relative_references_from_two_servers_are_two_patients():
+    b = two_server_bundle(None, f"{A}/Observation/1", "Patient/synthetic")
+    del b["entry"][0]  # no Patient resource to compare with
+    b["entry"][0]["fullUrl"] = f"{B}/Observation/1"
+    with pytest.raises(ValueError, match="more than one"):
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+
+
+def test_as_of_and_max_age_are_mandatory_and_checked():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        qsofa(as_of=AS_OF.replace(tzinfo=None))
+    with pytest.raises(ValueError, match="'gcs'"):
+        qsofa(max_age={"resp_rate": HOUR, "sbp": HOUR})
+
+
+# --- consistency with the HTTP API ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "model, name",
+    [(main.Curb65In, n) for n in ("resp_rate", "sbp", "dbp", "urea_mmol_l")]
+    + [(main.BmiIn, n) for n in ("weight_kg", "height_cm")],
+)
+def test_ranges_match_the_request_models(model, name):
+    valid = {"confusion": False, "urea_mmol_l": 5, "resp_rate": 18, "sbp": 120, "dbp": 80, "age": 40}
+    valid |= {"weight_kg": 70, "height_cm": 170}
+    spec = fhir._INPUTS[name]
+    model(**valid | {name: spec.high})
+    model(**valid | {name: 0.001 if spec.positive else spec.low})
+    for bad in (spec.high + 0.001, 0 if spec.positive else spec.low - 0.001):
+        with pytest.raises(ValidationError):
+            model(**valid | {name: bad})
