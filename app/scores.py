@@ -1,4 +1,8 @@
-"""Published bedside scores. Pure functions: no I/O, no storage."""
+"""Published bedside scores. Pure functions: no I/O, no storage.
+
+Missing or unusable inputs raise InvalidInputError; they are never imputed.
+Thresholds and citations are documented in docs/scores.md.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +17,16 @@ def curb65(
     dbp: float,
     age: float,
 ) -> dict:
-    """CURB-65 pneumonia severity (Lim et al., Thorax 2003)."""
+    """CURB-65 pneumonia severity (Lim et al., Thorax 2003).
+
+    https://doi.org/10.1136/thorax.58.5.377
+    """
+    confusion = flag("confusion", confusion)
+    urea_mmol_l = number("urea_mmol_l", urea_mmol_l)
+    resp_rate = number("resp_rate", resp_rate)
+    sbp = number("sbp", sbp)
+    dbp = number("dbp", dbp)
+    age = number("age", age)
     criteria = {
         "confusion": confusion,
         "urea_over_7": urea_mmol_l > 7,
@@ -32,7 +45,14 @@ def curb65(
 
 
 def qsofa(resp_rate: float, altered_mentation: bool, sbp: float) -> dict:
-    """qSOFA sepsis screen (Singer et al., JAMA 2016)."""
+    """qSOFA sepsis screen (Singer et al., JAMA 2016; Seymour et al., JAMA 2016).
+
+    https://doi.org/10.1001/jama.2016.0287
+    https://doi.org/10.1001/jama.2016.0288
+    """
+    resp_rate = number("resp_rate", resp_rate)
+    altered_mentation = flag("altered_mentation", altered_mentation)
+    sbp = number("sbp", sbp)
     criteria = {
         "resp_rate_22_or_more": resp_rate >= 22,
         "altered_mentation": altered_mentation,
@@ -50,7 +70,12 @@ def qsofa(resp_rate: float, altered_mentation: bool, sbp: float) -> dict:
 
 
 def bmi(weight_kg: float, height_cm: float) -> dict:
-    """Body mass index with WHO adult categories."""
+    """Body mass index with WHO adult categories (WHO TRS 894, 2000; PMID 11234459).
+
+    The category uses the unrounded value, so 24.98 is reported as 25.0, "normal".
+    """
+    weight_kg = number("weight_kg", weight_kg, allow_zero=False)
+    height_cm = number("height_cm", height_cm, allow_zero=False)
     value = weight_kg / (height_cm / 100) ** 2
     if value < 18.5:
         category = "underweight"

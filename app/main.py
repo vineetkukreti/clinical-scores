@@ -19,6 +19,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from . import ranges
 from . import scores
+from .provenance import provenance
 
 API_KEY = os.getenv("API_KEY")  # when set, POST /api/* requires header X-API-Key
 STATIC_DIR = Path(__file__).parent / "static"
@@ -109,12 +110,12 @@ class QsofaRangeIn(RangeIn):
 
 @app.post("/api/curb65/range", dependencies=[Depends(require_api_key)])
 def post_curb65_range(body: Curb65RangeIn):
-    return {**ranges.curb65_range(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**ranges.curb65_range(**body.model_dump()), "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/qsofa/range", dependencies=[Depends(require_api_key)])
 def post_qsofa_range(body: QsofaRangeIn):
-    return {**ranges.qsofa_range(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**ranges.qsofa_range(**body.model_dump()), "provenance": provenance("qsofa"), "disclaimer": DISCLAIMER}
 
 
 @app.get("/")
@@ -129,12 +130,12 @@ def health():
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
 def post_curb65(body: Curb65In):
-    return {**scores.curb65(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.curb65(**body.model_dump()), "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/qsofa", dependencies=[Depends(require_api_key)])
 def post_qsofa(body: QsofaIn):
-    return {**scores.qsofa(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.qsofa(**body.model_dump()), "provenance": provenance("qsofa"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/news2", dependencies=[Depends(require_api_key)])
@@ -143,9 +144,9 @@ def post_news2(body: News2In):
         result = scores.news2(**body.model_dump())
     except ValueError as exc:  # a value between chart bands, e.g. temperature 38.05
         raise HTTPException(422, str(exc)) from exc
-    return {**result, "disclaimer": DISCLAIMER}
+    return {**result, "provenance": provenance("news2"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/bmi", dependencies=[Depends(require_api_key)])
 def post_bmi(body: BmiIn):
-    return {**scores.bmi(**body.model_dump()), "disclaimer": DISCLAIMER}
+    return {**scores.bmi(**body.model_dump()), "provenance": provenance("bmi"), "disclaimer": DISCLAIMER}

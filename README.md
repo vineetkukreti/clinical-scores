@@ -11,6 +11,8 @@ A small, stateless FastAPI service and web page for calculating published bedsid
 - **qSOFA** sepsis screen (Singer et al., JAMA 2016)
 - **BMI** with WHO adult categories
 - Input validation with Pydantic range checks
+- Missing values are never imputed: the score functions raise `InvalidInputError` for `None`, NaN, infinite or negative inputs, and the API returns 422
+- Every score response carries `provenance`: score id, rule version and citations
 - Optional API key protection (`X-API-Key` header) for `POST /api/*`
 - Stores nothing; scoring functions are pure (`app/scores.py`)
 - Single-page HTML UI served at `/`; observations start empty and must all be entered before it calculates
@@ -27,11 +29,13 @@ app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
   inputs.py      # Rejects missing or unusable inputs
+  provenance.py  # Rule version and citations per score
+  ranges.py      # Lowest and highest score when inputs are missing
+  fhir.py        # Score inputs from a FHIR R4 Bundle (library only)
   static/        # index.html UI
+evaluation/      # Offline alert-burden evaluation (not in the Docker image)
+docs/            # Thresholds, citations and known limits per topic
 tests/
-  test_api.py    # Endpoints, CURB-65, qSOFA, BMI
-  test_news2.py  # NEWS2 against the published chart
-  test_ui.py     # Web form has no preset findings and matches the API
 Dockerfile
 requirements.txt
 ```
@@ -81,6 +85,10 @@ See [docs/score-ranges.md](docs/score-ranges.md).
 | POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
+
+Thresholds and sources for each score are in [docs/scores.md](docs/scores.md).
+
+Validation errors list the field and the problem but do not repeat the submitted value.
 
 ### NEWS2
 

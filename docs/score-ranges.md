@@ -18,7 +18,7 @@ CURB-65 with urea not back yet: `POST /api/curb65/range`
 {"confusion": false, "resp_rate": 20, "sbp": 120, "dbp": 80, "age": 70}
 ```
 
-Response, without the `disclaimer`:
+Response, without `provenance` (rule version and citations) and `disclaimer`:
 
 ```json
 {

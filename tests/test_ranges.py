@@ -160,6 +160,7 @@ def test_documented_example_is_the_real_response(client):
     assert response.status_code == 200
     body = response.json()
     assert body.pop("disclaimer") == main.DISCLAIMER
+    assert body.pop("provenance")["score_id"] == "curb65"
     assert body == expected
 
 
