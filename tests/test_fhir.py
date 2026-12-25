@@ -179,6 +179,10 @@ def test_freshness_compares_instants_across_offsets():
         ({"status": "entered-in-error"}, "status_not_final"),
         ({"status": "preliminary"}, "status_not_final"),
         ({"subject": None}, "no_subject"),
+        ({"subject": {"reference": "#p"}}, "unsupported_subject"),
+        ({"subject": {"reference": "Group/1"}}, "unsupported_subject"),
+        ({"subject": {"reference": "https://a.example/fhir/Group/1"}}, "unsupported_subject"),
+        ({"subject": {"reference": "https://a.example/fhir/Observation/1#/Patient/p"}}, "unsupported_subject"),
         ({"modifierExtension": [{"url": "http://example.org/negated"}]}, "unknown_modifier_extension"),
         ({"effectiveDateTime": "2026-01-10"}, "no_exact_observation_time"),
         ({"effectiveDateTime": "2026-01-10T11:50:00"}, "no_exact_observation_time"),
@@ -357,6 +361,23 @@ def test_relative_references_from_two_servers_are_two_patients():
     b["entry"][0]["fullUrl"] = f"{B}/Observation/1"
     with pytest.raises(ValueError, match="more than one"):
         fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+
+
+def test_contained_patients_with_the_same_local_id_are_never_combined():
+    def own_patient(name, value, born):
+        return vital(name, value, contained=[patient(born, id="p")], subject={"reference": "#p"})
+
+    b = bundle(own_patient("weight_kg", 70, "1981-01-01"), own_patient("height_cm", 170, "1982-01-01"))
+    out = fhir.bmi_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+    assert missing(out) == {"weight_kg": "unusable", "height_cm": "unusable"}
+    assert {i["reason"] for i in out["issues"]} == {"unsupported_subject"}
+
+
+def test_versioned_references_from_two_servers_are_never_combined():
+    b = two_server_bundle(None, f"{A}/Observation/1", "Patient/synthetic/_history/2")
+    b["entry"][1]["fullUrl"] = f"{B}/Observation/1"
+    out = fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+    assert missing(out) == dict.fromkeys(["resp_rate", "sbp", "gcs"], "unusable")
 
 
 def test_as_of_and_max_age_are_mandatory_and_checked():

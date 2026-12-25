@@ -31,6 +31,9 @@ BUNDLE_TYPES = frozenset({"searchset", "collection", "document"})
 OTHER_PAGES = frozenset({"next", "previous", "prev"})
 _RELATIVE = re.compile(r"[A-Za-z]+/[A-Za-z0-9.-]{1,64}")
 _RESTFUL_URL = re.compile(rf"(https?://.+)/{_RELATIVE.pattern}")
+# The only references that name one patient outside their own resource. "#p" is local
+# to one Observation, so the same text in two Observations can mean two people.
+_PATIENT_REFERENCE = re.compile(r"(?:https?://[^#]+/)?Patient/[A-Za-z0-9.-]{1,64}|urn:(?:uuid|oid):[^#]+")
 
 # mg/dL -> mmol/L is 10 / molar mass (g/mol). Urea nitrogen counts only the two N
 # atoms, so the same mg/dL number means 2.14 times more urea than whole-molecule urea.
@@ -205,6 +208,8 @@ class _Chart:
                 reference = subject.get("reference") if isinstance(subject, dict) else None
                 if not isinstance(reference, str) or not reference:
                     raise _Unusable("no_subject")
+                if not _PATIENT_REFERENCE.fullmatch(reference):
+                    raise _Unusable("unsupported_subject")
                 self._subjects.add(_resolve(reference, full_url))
                 if obs.get("modifierExtension") or element.get("modifierExtension"):
                     raise _Unusable("unknown_modifier_extension")

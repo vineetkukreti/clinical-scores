@@ -67,6 +67,7 @@ The newest usable reading at `as_of` is used, if it is within `max_age`. An obse
 
 - its status is not `final`, `amended` or `corrected`
 - it has no `subject`, an unknown `modifierExtension`, or codes for two different analytes
+- its `subject` does not identify one patient across the bundle (`unsupported_subject`, see below)
 - it has no `effectiveDateTime` or `effectiveInstant` with a time and time zone
 - it was observed, or `issued`, after `as_of`, so a score for a past time does not use later results
 - it has no numeric value, has a comparator such as `>`, or is outside the range the API accepts
@@ -83,6 +84,14 @@ A relative reference (`Patient/1`) is resolved against the `fullUrl` of its own 
 [FHIR rules](https://hl7.org/fhir/R4/bundle.html#references) say. An absolute reference must equal the
 Patient entry's `fullUrl`; if that is absent, the bundle is refused. If the observation's entry has no
 RESTful `fullUrl`, a relative reference is matched on the id alone.
+
+Accepted `subject` references are `Patient/<id>`, `http(s)://<server>/Patient/<id>`, `urn:uuid:` and `urn:oid:`.
+All others are skipped:
+
+- **Contained patients (`#p`).** The id is [local to one resource](https://hl7.org/fhir/R4/references.html#contained),
+  so `#p` in two Observations can be two people.
+- **Versioned references (`Patient/1/_history/2`).** They are not resolved to a server. Remove the version upstream.
+- **Other resource types**, such as `Group/1`, which is several people.
 
 ## Limits
 
