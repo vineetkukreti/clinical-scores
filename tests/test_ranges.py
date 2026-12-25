@@ -170,9 +170,12 @@ def test_null_and_omitted_mean_the_same(client):
     assert omitted.status_code == 200 and omitted.json() == null.json()
 
 
-@pytest.mark.parametrize("body", ['{"respiratory_rate": 22}', '{"resp_rate": true}', '{"resp_rate": NaN}', '{"sbp": 20}'])
+@pytest.mark.parametrize("body", ['{"respiratory_rate": 22}', '{"resp_rate": true}', '{"resp_rate": NaN}', '{"resp_rate": 1e999}', '{"sbp": 20}'])
 def test_endpoint_rejects_unusable_input(client, body):
-    assert client.post("/api/qsofa/range", content=body).status_code == 422
+    # Without this header FastAPI rejects any body, whatever it contains.
+    response = client.post("/api/qsofa/range", content=body, headers={"content-type": "application/json"})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][0] == "body"
 
 
 @pytest.mark.parametrize("path", ["/api/curb65/range", "/api/qsofa/range"])

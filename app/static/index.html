@@ -31,7 +31,7 @@
 
   <div class="key"><label>API key <input id="key" type="password" autocomplete="off" placeholder="X-API-Key"></label></div>
 
-  <form data-score="news2" autocomplete="off">
+  <form data-score="news2" autocomplete="off" method="post">
     <h2>NEWS2 (acute illness severity)</h2>
     <div class="grid">
       <label>Resp. rate (/min)<input name="resp_rate" type="number" min="0" max="100" step="1" required></label>
@@ -48,7 +48,7 @@
     <div class="out" role="status"></div>
   </form>
 
-  <form data-score="curb65" autocomplete="off">
+  <form data-score="curb65" autocomplete="off" method="post">
     <h2>CURB-65 (pneumonia severity)</h2>
     <div class="grid">
       <label>Age (years)<input name="age" type="number" min="0" max="130" step="any" required></label>
@@ -62,7 +62,7 @@
     <div class="out" role="status"></div>
   </form>
 
-  <form data-score="qsofa" autocomplete="off">
+  <form data-score="qsofa" autocomplete="off" method="post">
     <h2>qSOFA (sepsis screen)</h2>
     <div class="grid">
       <label>Resp. rate (/min)<input name="resp_rate" type="number" min="0" max="100" step="any" required></label>
@@ -73,17 +73,17 @@
     <div class="out" role="status"></div>
   </form>
 
-  <form data-score="bmi" autocomplete="off">
+  <form data-score="bmi" autocomplete="off" method="post">
     <h2>BMI</h2>
     <div class="grid">
-      <label>Weight (kg)<input name="weight_kg" type="number" min="0" max="500" step="any" required></label>
+      <label>Weight (kg)<input name="weight_kg" type="number" min="0.1" max="500" step="any" required></label>
       <label>Height (cm)<input name="height_cm" type="number" min="30" max="250" step="any" required></label>
     </div>
     <button>Calculate</button>
     <div class="out" role="status"></div>
   </form>
 
-  <form data-score="mews" autocomplete="off">
+  <form data-score="mews" autocomplete="off" method="post">
     <h2>MEWS (early warning score)</h2>
     <div class="grid">
       <label>Resp. rate (/min)<input name="resp_rate" type="number" min="0" max="100" step="1" required></label>

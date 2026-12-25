@@ -21,11 +21,13 @@ class FormParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.forms = {}
+        self.methods = {}
         self._fields = self._select = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "form":
+            self.methods[attrs["data-score"]] = attrs.get("method")
             self._fields = self.forms[attrs["data-score"]] = {}
         elif tag in ("input", "select") and self._fields is not None:
             self._fields[attrs["name"]] = self._select = {**attrs, "tag": tag, "options": []}
@@ -40,16 +42,23 @@ class FormParser(HTMLParser):
 def parse():
     parser = FormParser()
     parser.feed((main.STATIC_DIR / "index.html").read_text(encoding="utf-8"))
-    return parser.forms
+    return parser
 
 
-FORMS = parse()
+PAGE = parse()
+FORMS = PAGE.forms
 FIELDS = [(score, name) for score, fields in FORMS.items() for name in fields]
 
 
 @pytest.mark.parametrize("score", MODELS)
 def test_form_has_exactly_the_api_fields(score):
     assert set(FORMS[score]) == set(MODELS[score].model_fields)
+
+
+@pytest.mark.parametrize("score", MODELS)
+def test_form_never_puts_observations_in_the_url(score):
+    # Without JavaScript the browser submits the form itself, and the default method is GET.
+    assert PAGE.methods[score] == "post"
 
 
 @pytest.mark.parametrize("score, name", FIELDS)
@@ -69,10 +78,13 @@ def test_no_finding_is_preset(score, name):
 def test_input_limits_match_the_api(score, name):
     limits = {}
     for constraint in MODELS[score].model_fields[name].metadata:
-        for key in ("ge", "gt", "le"):
-            if hasattr(constraint, key):
-                limits["max" if key == "le" else "min"] = getattr(constraint, key)
-    assert {key: float(FORMS[score][name][key]) for key in ("min", "max")} == limits
+        limits |= {key: getattr(constraint, key) for key in ("ge", "gt", "le") if hasattr(constraint, key)}
+    low, high = (float(FORMS[score][name][key]) for key in ("min", "max"))
+    assert high == limits["le"]
+    if "gt" in limits:  # HTML has no exclusive minimum, so the form must start above it
+        assert low > limits["gt"]
+    else:
+        assert low == limits["ge"]
 
 
 @pytest.mark.parametrize("score, name", [("news2", "consciousness"), ("mews", "avpu")])
