@@ -137,6 +137,14 @@ def test_unusable_values_are_errors_not_missing(bad):
         ranges.qsofa_range(**bad)
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), True, "22"])
+def test_message_separates_a_non_number_from_a_number_out_of_range(bad):
+    with pytest.raises(ValueError, match="resp_rate: must be a finite number or None"):
+        ranges.qsofa_range(resp_rate=bad)
+    with pytest.raises(ValueError, match="resp_rate: must be between 0 and 100"):
+        ranges.qsofa_range(resp_rate=101)
+
+
 @pytest.mark.parametrize(
     "strict, partial",
     [(main.Curb65In, main.Curb65RangeIn), (main.QsofaIn, main.QsofaRangeIn)],

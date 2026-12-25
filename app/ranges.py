@@ -73,7 +73,7 @@ def _score_range(score: Callable[..., dict], inputs: dict) -> dict:
         "highest_score": highest["score"],
         "max_score": lowest["max_score"],
         "possible_tiers": tiers,
-        "tier": tiers[0] if settled else None,
+        "tier": lowest["tier"] if settled else None,
         "hint": lowest["hint"] if settled else None,
         "criteria": criteria,
     }

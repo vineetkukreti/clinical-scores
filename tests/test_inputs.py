@@ -37,6 +37,13 @@ def test_bmi_rejects_zero(field):
         scores.bmi(**{**VALID["bmi"], field: 0})
 
 
+def test_message_says_whether_zero_is_allowed():
+    with pytest.raises(InvalidInputError, match="weight_kg: must be greater than zero"):
+        scores.bmi(weight_kg=0, height_cm=170)
+    with pytest.raises(InvalidInputError, match="sbp: must be zero or more"):
+        scores.qsofa(resp_rate=16, altered_mentation=False, sbp=-1)
+
+
 def test_zero_is_a_real_measurement_for_vital_signs():
     assert scores.qsofa(resp_rate=0, altered_mentation=True, sbp=0)["score"] == 2
 

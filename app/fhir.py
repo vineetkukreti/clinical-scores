@@ -10,7 +10,6 @@ Mapping, unit conversions, exclusion rules and sources: docs/fhir.md.
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -174,7 +173,8 @@ def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
         value = float(raw) * factors[unit]
     except OverflowError:
         raise _Unusable("out_of_range") from None
-    if not (math.isfinite(value) and spec.low <= value <= spec.high) or (spec.positive and value == 0):
+    # The range comparison is also False for NaN and infinity.
+    if not spec.low <= value <= spec.high or (spec.positive and value == 0):
         raise _Unusable("out_of_range")
     if spec.integer and not value.is_integer():
         raise _Unusable("out_of_range")
@@ -301,7 +301,7 @@ class _Chart:
             return "stale"
         tied = [r for r in readings if r["observed_at"] == newest]
         # Exact: nearly equal values can fall on opposite sides of a score threshold.
-        if any(r["value"] != tied[0]["value"] for r in tied):
+        if len({r["value"] for r in tied}) > 1:
             return "conflicting"
         return tied[0]
 
@@ -309,7 +309,7 @@ class _Chart:
         """Return age in completed years at as_of; needs a full Patient.birthDate."""
         if not self._patients:
             return "not_found"
-        patient = self._patients[0][1]
+        ((_, patient),) = self._patients  # more than one was refused
         if patient.get("birthDate") is None:
             return "not_found"
         try:

@@ -184,6 +184,10 @@ def test_findings_at_the_same_time_conflict_and_the_newest_wins():
     assert (out["inputs"]["consciousness"]["value"], out["inputs"]["on_oxygen"]["value"]) == ("confusion", True)
 
 
+def test_empty_value_does_not_contradict_the_oxygen_finding():
+    assert news2(on_oxygen=[oxygen(OXYGEN, valueBoolean=None)])["inputs"]["on_oxygen"]["value"] is True
+
+
 # --- SpO2 codes ----------------------------------------------------------------
 
 
@@ -219,6 +223,10 @@ def test_saturation_also_coded_as_another_vital_sign_is_rejected():
 def test_other_units_are_rejected(name, value, unit):
     out = news2(**{name: [obs(VITALS[name][0], value, unit)]})
     assert missing(out) == {name: "unusable"} and reasons(out) == ["unsupported_unit"]
+
+
+def test_other_documented_pulse_unit_means_the_same():
+    assert news2(pulse=[obs("8867-4", 95, "{beats}/min")])["inputs"]["pulse"]["value"] == 95
 
 
 @pytest.mark.parametrize("name, value", [("spo2", 91.6), ("resp_rate", 20.5), ("sbp", 90.6), ("pulse", 130.6), ("temperature_c", 38.06)])

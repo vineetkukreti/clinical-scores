@@ -23,11 +23,11 @@ CODES = {
 
 
 def coded(code):
-    return {"coding": [{"system": fhir.LOINC, "code": code}]}
+    return {"coding": [{"system": "http://loinc.org", "code": code}]}
 
 
 def qty(value, unit):
-    return {"value": value, "system": fhir.UCUM, "code": unit}
+    return {"value": value, "system": "http://unitsofmeasure.org", "code": unit}
 
 
 def obs(code, value, unit, minutes_ago=10, **extra):
@@ -149,6 +149,32 @@ def test_bmi_unit_conversion(weight, w_unit, height, h_unit):
     assert out["result"]["bmi"] == 24.2
 
 
+# IUPAC conventional atomic weights, so the factors are not copied from the code.
+C, H, N, O = 12.011, 1.008, 14.007, 15.999
+
+
+@pytest.mark.parametrize("code, molar_mass", [("3094-0", 2 * N), ("3091-6", C + 4 * H + 2 * N + O)])
+def test_urea_factors_follow_from_the_molar_masses(code, molar_mass):
+    value = curb(obs(code, 100, "mg/dL"))["inputs"]["urea_mmol_l"]["value"]
+    assert value == pytest.approx(1000 / molar_mass, rel=1e-9)  # 100 mg/dL is 1000 mg/L
+
+
+def test_pound_is_exactly_its_legal_definition():
+    b = bundle(obs("29463-7", 100, "[lb_av]"), vital("height_cm", 170))
+    out = fhir.bmi_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+    assert out["inputs"]["weight_kg"]["value"] == pytest.approx(45.359237, rel=1e-12)
+
+
+def test_other_documented_ucum_spellings_mean_the_same():
+    out = qsofa(obs("9279-1", 22, "{breaths}/min"), vital("sbp", 120), obs("9269-2", 14, "1"))
+    assert (out["inputs"]["resp_rate"]["value"], out["inputs"]["gcs"]["value"]) == (22, 14)
+
+
+def test_pressures_are_taken_from_the_panel_unchanged():
+    out = curb(obs("22664-7", 5, "mmol/L"))
+    assert (out["inputs"]["sbp"]["value"], out["inputs"]["dbp"]["value"]) == (120, 80)
+
+
 def test_decimal_values_are_accepted():
     assert qsofa(vital("resp_rate", Decimal("22.0")), *rest())["result"]["score"] == 1
 
@@ -179,6 +205,8 @@ def test_freshness_compares_instants_across_offsets():
         ({"status": "entered-in-error"}, "status_not_final"),
         ({"status": "preliminary"}, "status_not_final"),
         ({"subject": None}, "no_subject"),
+        ({"subject": {"reference": ""}}, "no_subject"),
+        ({"subject": {"reference": 5}}, "no_subject"),
         ({"subject": {"reference": "#p"}}, "unsupported_subject"),
         ({"subject": {"reference": "Group/1"}}, "unsupported_subject"),
         ({"subject": {"reference": "https://a.example/fhir/Group/1"}}, "unsupported_subject"),
@@ -197,6 +225,9 @@ def test_freshness_compares_instants_across_offsets():
         ({"valueQuantity": {**qty(18, "/min"), "comparator": ">"}}, "inexact_value"),
         ({"valueQuantity": qty(18, "/s")}, "unsupported_unit"),
         ({"valueQuantity": {"value": 18, "unit": "/min"}}, "unsupported_unit"),
+        ({"valueQuantity": {"value": 18, "code": "/min"}}, "unsupported_unit"),
+        ({"valueQuantity": {**qty(18, "/min"), "system": "http://example.org"}}, "unsupported_unit"),
+        ({"valueQuantity": qty(18, ["/min"])}, "unsupported_unit"),
         ({"valueQuantity": qty(float("nan"), "/min")}, "out_of_range"),
         ({"valueQuantity": qty(-1, "/min")}, "out_of_range"),
         ({"valueQuantity": qty(10**400, "/min")}, "out_of_range"),
@@ -218,9 +249,52 @@ def test_lowest_and_highest_gcs_are_scored():
         assert qsofa(vital("resp_rate", 18), vital("sbp", 120), vital("gcs", gcs))["result"]["score"] == score
 
 
-def test_zero_weight_is_rejected():
-    b = bundle(vital("weight_kg", 0), vital("height_cm", 170))
-    assert missing(fhir.bmi_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)) == {"weight_kg": "unusable"}
+@pytest.mark.parametrize("weight, expected", [(0, {"weight_kg": "unusable"}), (-0.5, {"weight_kg": "unusable"}), (0.5, {})])
+def test_weight_must_be_above_zero(weight, expected):
+    b = bundle(vital("weight_kg", weight), vital("height_cm", 170))
+    assert missing(fhir.bmi_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)) == expected
+
+
+def test_zero_respiratory_rate_is_a_measurement():
+    assert qsofa(vital("resp_rate", 0), *rest())["inputs"]["resp_rate"]["value"] == 0
+
+
+@pytest.mark.parametrize("status", ["final", "amended", "corrected"])
+def test_final_and_corrected_results_are_used(status):
+    assert missing(qsofa(vital("resp_rate", 18, status=status), *rest())) == {}
+
+
+def test_reading_observed_and_issued_exactly_at_as_of_is_used():
+    assert missing(qsofa(vital("resp_rate", 18, 0, issued=AS_OF.isoformat()), *rest())) == {}
+
+
+def test_effective_instant_is_an_observation_time():
+    instant = vital("resp_rate", 18, effectiveInstant="2026-01-10T11:50:00Z")
+    del instant["effectiveDateTime"]
+    assert missing(qsofa(instant, *rest())) == {}
+
+
+@pytest.mark.parametrize("on_component", [False, True])
+def test_modifier_extension_on_a_panel_or_its_component_is_respected(on_component):
+    panel = obs("85354-9", 0, "")
+    del panel["valueQuantity"]
+    panel["component"] = [{"code": coded("8480-6"), "valueQuantity": qty(120, "mm[Hg]")}]
+    (panel["component"][0] if on_component else panel)["modifierExtension"] = [{"url": "http://example.org/negated"}]
+    out = qsofa(vital("resp_rate", 18), panel, vital("gcs", 15))
+    assert missing(out) == {"sbp": "unusable"}
+    assert [i["reason"] for i in out["issues"]] == ["unknown_modifier_extension"]
+
+
+def test_issues_with_inputs_of_other_scores_are_left_out():
+    b = bundle(vital("weight_kg", 70), vital("height_cm", 170), vital("resp_rate", 18, status="preliminary"))
+    assert fhir.bmi_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["issues"] == []
+
+
+def test_malformed_parts_are_skipped_without_hiding_the_rest():
+    odd_code = {"coding": [None, {"system": "http://loinc.org", "code": ["9279-1"]}, *coded("9279-1")["coding"]]}
+    b = bundle(vital("resp_rate", 18) | {"code": odd_code}, *rest())
+    b["entry"] += [None, {}, {"resource": None}]
+    assert missing(fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)) == {}
 
 
 def test_non_loinc_code_is_not_matched():
@@ -253,7 +327,8 @@ def test_fallback_past_an_unusable_newer_reading_is_disclosed():
 def test_different_values_at_the_same_time_conflict():
     pair = [vital("resp_rate", 18), vital("resp_rate", 24)]
     assert missing(qsofa(*pair, *rest())) == {"resp_rate": "conflicting"}
-    assert missing(qsofa(pair[0], pair[0], *rest())) == {}
+    same = qsofa(pair[0] | {"id": "first"}, pair[0] | {"id": "second"}, *rest())
+    assert missing(same) == {} and same["inputs"]["resp_rate"]["source"] == "Observation/first"
 
 
 def test_tiny_difference_across_a_threshold_conflicts_in_any_order():
@@ -287,6 +362,24 @@ def test_confusion_needs_a_fresh_explicit_reading(reading, reason):
     assert missing(curb(obs("22664-7", 5, "mmol/L"), confusion=reading)) == {"confusion": reason}
 
 
+def test_confusion_freshness_limit_is_inclusive():
+    assert missing(curb(obs("22664-7", 5, "mmol/L"), confusion=fhir.Reading(True, AS_OF - HOUR, "x"))) == {}
+
+
+@pytest.mark.parametrize(
+    "born, expected",
+    [("2025-01-11", {}), ("1896-01-10", {}), ("1895-01-10", {"age": "unusable"}), ("2026-01-11", {"age": "unusable"})],
+)
+def test_age_is_accepted_from_0_to_130_years(born, expected):
+    assert missing(curb(obs("22664-7", 5, "mmol/L"), born=born)) == expected
+
+
+def test_age_is_not_read_from_a_patient_with_an_unknown_modifier():
+    changed = patient() | {"modifierExtension": [{"url": "http://example.org/unknown"}]}
+    out = fhir.curb65_from_bundle(bundle(changed), as_of=AS_OF, max_age=MAX_AGE)
+    assert missing(out)["age"] == "unusable"
+
+
 @pytest.mark.parametrize(
     "born, reason",
     [(None, "not_found"), ("1961", "unusable"), ("1961-01", "unusable"), ("2027-01-01", "unusable")],
@@ -314,6 +407,17 @@ def test_age_needs_a_full_past_birth_date(born, reason):
 def test_unsafe_bundles_raise(resources, extra, message):
     with pytest.raises(ValueError, match=message):
         qsofa(*resources, **extra)
+
+
+@pytest.mark.parametrize("kind", ["searchset", "collection", "document"])
+def test_documented_bundle_types_are_accepted(kind):
+    assert missing(qsofa(vital("resp_rate", 18), *rest(), type=kind)) == {}
+
+
+@pytest.mark.parametrize("not_a_bundle", [None, [], "Bundle"])
+def test_something_other_than_an_object_is_refused(not_a_bundle):
+    with pytest.raises(ValueError, match="Bundle is required"):
+        fhir.qsofa_from_bundle(not_a_bundle, as_of=AS_OF, max_age=MAX_AGE)
 
 
 def test_patient_matches_by_full_url():
@@ -393,6 +497,12 @@ def test_versioned_references_from_two_servers_are_never_combined():
 def test_as_of_and_max_age_are_mandatory_and_checked():
     with pytest.raises(ValueError, match="timezone-aware"):
         qsofa(as_of=AS_OF.replace(tzinfo=None))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        qsofa(as_of=AS_OF.isoformat())
+    with pytest.raises(ValueError, match="'gcs'"):
+        qsofa(max_age=MAX_AGE | {"gcs": timedelta(seconds=-1)})
+    now = [vital(name, value, 0) for name, value in (("resp_rate", 18), ("sbp", 120), ("gcs", 15))]
+    assert missing(qsofa(*now, max_age=dict.fromkeys(MAX_AGE, timedelta(0)))) == {}  # zero is a valid limit
     with pytest.raises(ValueError, match="'gcs'"):
         qsofa(max_age={"resp_rate": HOUR, "sbp": HOUR})
 
