@@ -1,5 +1,6 @@
 """Evaluator tests. All encounters are synthetic and worked out by hand."""
 
+import itertools
 import math
 import random
 import re
@@ -191,6 +192,26 @@ def test_corrected_result_replaces_the_original_once_reported():
     ms = [Measurement("k", 9, 1, available_h=4), Measurement("k", 5, 1, available_h=2)]
     assert score_at(ms, 3, lambda v: v["k"], {"k": 24}).score == 5
     assert score_at(ms, 4, lambda v: v["k"], {"k": 24}).score == 9
+
+
+@pytest.mark.parametrize("other", [5, None, math.nan])
+def test_conflicting_simultaneous_values_give_no_score_in_any_order(other):
+    ms = [Measurement("k", 9, 1), Measurement("k", other, 1), Measurement("k", 9, 1)]
+    for order in itertools.permutations(ms):
+        point = score_at(order, 2, lambda v: v["k"], {"k": 24})
+        assert (point.score, point.unusable) == (None, ("k",))
+
+
+def test_identical_duplicates_do_not_conflict():
+    assert score_at([Measurement("k", 9, 1)] * 2, 2, lambda v: v["k"], {"k": 24}).score == 9
+
+
+def test_only_the_newest_values_can_conflict():
+    old_conflict = [Measurement("k", 9, 1), Measurement("k", 5, 1)]
+    for resolved_by in (Measurement("k", 7, 2), Measurement("k", 7, 1, available_h=2)):
+        for order in itertools.permutations([*old_conflict, resolved_by]):
+            assert score_at(order, 1.5, lambda v: v["k"], {"k": 24}).score is None
+            assert score_at(order, 2, lambda v: v["k"], {"k": 24}).score == 7
 
 
 def test_documented_example_runs_and_prints_the_documented_table(capsys):

@@ -2,8 +2,8 @@
 
 A score calculated at time ``t`` may only use values that were *available* by
 ``t``. That is not the same as measured by ``t``: a blood sample taken at 08:00
-and reported at 09:30 must not influence an 08:30 score. Missing or stale inputs
-give an unscored point (``score=None``); nothing is imputed.
+and reported at 09:30 must not influence an 08:30 score. Missing, stale or
+conflicting inputs give an unscored point (``score=None``); nothing is imputed.
 
 All times are hours on one per-encounter clock, for example hours since arrival.
 """
@@ -48,8 +48,8 @@ class Measurement:
 @dataclass(frozen=True)
 class ScoredPoint:
     at_h: float
-    score: Optional[float]  # None when an input was missing or stale
-    unusable: tuple[str, ...] = ()  # the inputs that were missing or stale
+    score: Optional[float]  # None when an input was missing, stale or conflicting
+    unusable: tuple[str, ...] = ()  # the inputs that were missing, stale or conflicting
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.at_h):
@@ -69,6 +69,9 @@ def score_at(
     ``max_age_h`` names every required input and its maximum age, counted from
     when it was measured. There are no defaults because an acceptable age is a
     clinical decision. Use ``math.inf`` for inputs that do not go stale.
+
+    Different values with the same measurement and availability times conflict, and
+    the input is unusable. The order of ``measurements`` never changes the result.
     """
     if not max_age_h:
         raise ValueError("max_age_h must name at least one input")
@@ -77,18 +80,27 @@ def score_at(
             raise ValueError(f"{name}: maximum age must be zero or more")
 
     latest: dict[str, Measurement] = {}
+    conflicting: set[str] = set()
     for m in measurements:
         if m.name not in max_age_h or m.available_h > at_h:
             continue
         current = latest.get(m.name)
         # For the same measurement time, a later report is a correction and wins.
-        if current is None or (m.measured_h, m.available_h) >= (current.measured_h, current.available_h):
+        if current is None or (m.measured_h, m.available_h) > (current.measured_h, current.available_h):
             latest[m.name] = m
+            conflicting.discard(m.name)
+        elif (m.measured_h, m.available_h) == (current.measured_h, current.available_h):
+            # Nothing says which is right. A missing value also conflicts with a present one.
+            if _is_missing(m.value) or _is_missing(current.value) or m.value != current.value:
+                conflicting.add(m.name)
 
     unusable = tuple(
         name
         for name, limit in max_age_h.items()
-        if name not in latest or _is_missing(latest[name].value) or at_h - latest[name].measured_h > limit + _EPS
+        if name not in latest
+        or name in conflicting
+        or _is_missing(latest[name].value)
+        or at_h - latest[name].measured_h > limit + _EPS
     )
     if unusable:
         return ScoredPoint(at_h, None, unusable)

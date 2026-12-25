@@ -69,6 +69,10 @@ Ratios with a zero denominator are `None` (`n/a` in the table), never zero.
 - A missing (`None` or NaN) or stale input gives no score, and the input is named in
   `ScoredPoint.unusable`. Nothing is imputed. Maximum ages have no defaults
   because they are a clinical decision.
+- For one measurement time, the value reported last is a correction and is used. If
+  two different values also share the reporting time, or one of them is missing, the
+  input is unusable until a newer value or a correction arrives. The order of the
+  rows never decides.
 
 ## Limitations
 
