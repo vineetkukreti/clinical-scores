@@ -73,3 +73,4 @@ Weight in kilograms divided by height in metres squared.
 1. Check every input with `app/inputs.py`, so a missing value raises instead of scoring as normal.
 2. Add the rule version and citations to `app/provenance.py` and return `provenance(...)` from the endpoint. A test fails for any `POST /api/*` route without an entry.
 3. Document its thresholds here or in a page linked from here, and add vectors for both sides of each threshold.
+4. Add the score to `TARGETS` in `tools/mutation_check.py` and run it. Every error it makes should be caught ([mutation-testing.md](mutation-testing.md)).

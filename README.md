@@ -128,6 +128,10 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
+To check that the tests would notice a wrong cut-off or point value, run
+`python -m tools.mutation_check`. It takes about a minute on 14 cores; see
+[docs/mutation-testing.md](docs/mutation-testing.md).
+
 ## Evaluating a score
 
 The offline `evaluation` package (not part of the service) reports alerts per 100 patient-days, sensitivity, PPV,
