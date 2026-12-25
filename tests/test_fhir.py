@@ -242,6 +242,12 @@ def test_different_values_at_the_same_time_conflict():
     assert missing(qsofa(pair[0], pair[0], *rest())) == {}
 
 
+def test_tiny_difference_across_a_threshold_conflicts_in_any_order():
+    readings = [vital("sbp", 100), vital("sbp", 100.00000001)]  # one scores a point, the other does not
+    for order in (readings, readings[::-1]):
+        assert missing(qsofa(vital("resp_rate", 18), vital("gcs", 15), *order)) == {"sbp": "conflicting"}
+
+
 def test_later_data_never_changes_an_earlier_score():
     past = [vital("resp_rate", 18), *rest()]
     later = vital("resp_rate", 40, -5)
@@ -286,6 +292,8 @@ def test_age_needs_a_full_past_birth_date(born, reason):
         ([patient(id="other"), vital("resp_rate", 18)], {}, "does not match"),
         ([], {"type": "history"}, "Bundle.type"),
         ([], {"link": [{"relation": "next", "url": "http://example.org"}]}, "further pages"),
+        ([], {"link": [{"relation": "previous", "url": "http://example.org"}]}, "further pages"),
+        ([], {"link": [{"relation": "prev", "url": "http://example.org"}]}, "further pages"),
         ([], {"resourceType": "Patient"}, "Bundle is required"),
     ],
 )
@@ -299,6 +307,56 @@ def test_patient_matches_by_full_url():
     b = bundle(patient(), *[{**r, "subject": ref} for r in (vital("resp_rate", 18), *rest())])
     b["entry"][0]["fullUrl"] = "urn:uuid:1"
     assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+def two_server_bundle(patient_url, observation_url, reference):
+    resources = [{**r, "subject": {"reference": reference}} for r in (vital("resp_rate", 18), *rest())]
+    b = bundle(patient(), *resources)
+    for entry, url in zip(b["entry"], [patient_url] + [observation_url] * 3):
+        if url:
+            entry["fullUrl"] = url
+    return b
+
+
+A, B = "https://a.example/fhir", "https://b.example/fhir"
+
+
+# The same id on two servers is two people. A relative reference belongs to the server of its own entry.
+@pytest.mark.parametrize(
+    "patient_url, observation_url, reference",
+    [
+        (f"{A}/Patient/synthetic", None, f"{B}/Patient/synthetic"),
+        (f"{A}/Patient/synthetic", f"{B}/Observation/1", "Patient/synthetic"),
+        (None, None, f"{B}/Patient/synthetic"),  # nothing says which server the Patient came from
+    ],
+)
+def test_same_patient_id_on_another_server_is_refused(patient_url, observation_url, reference):
+    with pytest.raises(ValueError, match="does not match"):
+        fhir.qsofa_from_bundle(
+            two_server_bundle(patient_url, observation_url, reference), as_of=AS_OF, max_age=MAX_AGE
+        )
+
+
+@pytest.mark.parametrize(
+    "patient_url, observation_url, reference",
+    [
+        (f"{A}/Patient/synthetic", f"{A}/Observation/1", "Patient/synthetic"),
+        (f"{A}/Patient/synthetic", f"{A}/Observation/1", f"{A}/Patient/synthetic"),
+        (f"{A}/Patient/synthetic", None, "Patient/synthetic"),
+        (None, None, "Patient/synthetic"),
+    ],
+)
+def test_patient_matches_on_the_same_server(patient_url, observation_url, reference):
+    b = two_server_bundle(patient_url, observation_url, reference)
+    assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+def test_relative_references_from_two_servers_are_two_patients():
+    b = two_server_bundle(None, f"{A}/Observation/1", "Patient/synthetic")
+    del b["entry"][0]  # no Patient resource to compare with
+    b["entry"][0]["fullUrl"] = f"{B}/Observation/1"
+    with pytest.raises(ValueError, match="more than one"):
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
 
 
 def test_as_of_and_max_age_are_mandatory_and_checked():

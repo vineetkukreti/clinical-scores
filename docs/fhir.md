@@ -72,10 +72,17 @@ The newest usable reading at `as_of` is used, if it is within `max_age`. An obse
 - it has no numeric value, has a comparator such as `>`, or is outside the range the API accepts
 
 If the newest reading is skipped, an older one that is still within `max_age` is used and
-the skipped one is listed in `issues`. Different values with the same newest time are `conflicting`.
+the skipped one is listed in `issues`. Different values with the same newest time are `conflicting`,
+however small the difference, because it could cross a threshold.
 
-`ValueError` is raised for a bundle that mixes patients, has a `next` page, or is not a
-`searchset`, `collection` or `document`.
+`ValueError` is raised for a bundle that mixes patients, has a `next` or `previous` page, or is not a
+`searchset`, `collection` or `document`. Merge all pages and drop those links first.
+
+**Same patient** means the same server and id, because two servers can use one id for different people.
+A relative reference (`Patient/1`) is resolved against the `fullUrl` of its own entry, as the
+[FHIR rules](https://hl7.org/fhir/R4/bundle.html#references) say. An absolute reference must equal the
+Patient entry's `fullUrl`; if that is absent, the bundle is refused. If the observation's entry has no
+RESTful `fullUrl`, a relative reference is matched on the id alone.
 
 ## Limits
 

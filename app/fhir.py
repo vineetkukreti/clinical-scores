@@ -11,6 +11,7 @@ Mapping, unit conversions, exclusion rules and sources: docs/fhir.md.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -26,6 +27,10 @@ BP_PANEL = "85354-9"
 USABLE_STATUSES = frozenset({"final", "amended", "corrected"})
 # Not "history" (contains superseded versions) or request/response bundles.
 BUNDLE_TYPES = frozenset({"searchset", "collection", "document"})
+# FHIR servers use both "previous" and "prev" for the page before this one.
+OTHER_PAGES = frozenset({"next", "previous", "prev"})
+_RELATIVE = re.compile(r"[A-Za-z]+/[A-Za-z0-9.-]{1,64}")
+_RESTFUL_URL = re.compile(rf"(https?://.+)/{_RELATIVE.pattern}")
 
 # mg/dL -> mmol/L is 10 / molar mass (g/mol). Urea nitrogen counts only the two N
 # atoms, so the same mg/dL number means 2.14 times more urea than whole-molecule urea.
@@ -85,6 +90,16 @@ def _loinc_codes(element: dict) -> set[str]:
     concept = element.get("code")
     codings = _dicts(concept.get("coding")) if isinstance(concept, dict) else []
     return {c["code"] for c in codings if c.get("system") == LOINC and isinstance(c.get("code"), str)}
+
+
+def _resolve(reference: str, full_url: Any) -> str:
+    """Make a relative reference absolute, using the server its own entry came from.
+
+    https://hl7.org/fhir/R4/bundle.html#references. It stays relative if the entry
+    has no RESTful fullUrl, because the server is then unknown.
+    """
+    base = _RESTFUL_URL.fullmatch(full_url) if isinstance(full_url, str) else None
+    return f"{base[1]}/{reference}" if base and _RELATIVE.fullmatch(reference) else reference
 
 
 def _aware(value: Any) -> bool:
@@ -161,7 +176,7 @@ class _Chart:
             raise ValueError("a FHIR Bundle is required")
         if bundle.get("type") not in BUNDLE_TYPES:
             raise ValueError(f"Bundle.type must be one of {sorted(BUNDLE_TYPES)}")
-        if any(link.get("relation") == "next" for link in _dicts(bundle.get("link"))):
+        if any(link.get("relation") in OTHER_PAGES for link in _dicts(bundle.get("link"))):
             raise ValueError("Bundle has further pages; merge every page before scoring")
         self.as_of = as_of
         self.readings: dict[str, list[dict]] = {name: [] for name in _INPUTS}
@@ -177,10 +192,11 @@ class _Chart:
                 self._patients.append((entry.get("fullUrl"), resource))
             elif resource.get("resourceType") == "Observation":
                 has_id = isinstance(resource.get("id"), str)
-                self._add(resource, f"Observation/{resource['id']}" if has_id else f"entry[{index}]")
+                source = f"Observation/{resource['id']}" if has_id else f"entry[{index}]"
+                self._add(resource, source, entry.get("fullUrl"))
         self._check_one_patient()
 
-    def _add(self, obs: dict, source: str) -> None:
+    def _add(self, obs: dict, source: str, full_url: Any) -> None:
         for name, codes, element in _measurements(obs):
             try:
                 if obs.get("status") not in USABLE_STATUSES:
@@ -189,7 +205,7 @@ class _Chart:
                 reference = subject.get("reference") if isinstance(subject, dict) else None
                 if not isinstance(reference, str) or not reference:
                     raise _Unusable("no_subject")
-                self._subjects.add(reference)
+                self._subjects.add(_resolve(reference, full_url))
                 if obs.get("modifierExtension") or element.get("modifierExtension"):
                     raise _Unusable("unknown_modifier_extension")
                 if len(codes) != 1:
@@ -209,8 +225,9 @@ class _Chart:
             raise ValueError("Bundle mixes more than one patient")
         if self._subjects and self._patients:
             (reference,), ((full_url, patient),) = self._subjects, self._patients
-            relative = f"Patient/{patient.get('id')}"
-            if reference not in (full_url, relative) and not reference.endswith(f"/{relative}"):
+            # Ids are unique only within a server, so an absolute reference must equal
+            # the Patient's fullUrl. A matching id on another server is another person.
+            if reference not in (full_url, f"Patient/{patient.get('id')}"):
                 raise ValueError("Observation subject does not match the Patient in the Bundle")
 
     def latest(self, name: str, max_age: timedelta) -> dict | str:
@@ -222,7 +239,8 @@ class _Chart:
         if self.as_of - newest > max_age:
             return "stale"
         tied = [r for r in readings if r["observed_at"] == newest]
-        if any(not math.isclose(r["value"], tied[0]["value"]) for r in tied):
+        # Exact: nearly equal values can fall on opposite sides of a score threshold.
+        if any(r["value"] != tied[0]["value"] for r in tied):
             return "conflicting"
         return tied[0]
 
