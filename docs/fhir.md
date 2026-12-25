@@ -1,0 +1,115 @@
+# Scores from FHIR R4 Observations
+
+`app/fhir.py` turns a FHIR R4 Bundle for one patient into qSOFA, CURB-65 or BMI.
+The tests use synthetic bundles only. They show that the code follows the rules
+below, and say nothing about clinical performance. It has not been tested against a
+real EHR or a FHIR server.
+
+```python
+from datetime import datetime, timedelta, timezone
+from app.fhir import qsofa_from_bundle
+
+out = qsofa_from_bundle(
+    bundle,  # parsed JSON
+    as_of=datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc),
+    # Example values only, not a clinical recommendation.
+    max_age={"resp_rate": timedelta(hours=1), "sbp": timedelta(hours=1), "gcs": timedelta(hours=4)},
+)
+```
+
+| Key | Content |
+|-----|---------|
+| `status` | `complete` or `incomplete` |
+| `result` | output of the function in `app/scores.py`, or `None` if incomplete |
+| `as_of` | the time the score applies to |
+| `inputs` | each value used, with `observed_at`, `source` and the original value, unit and code |
+| `missing` | each input that stopped the score, with a reason |
+| `issues` | each observation that was skipped, with a reason, even if the score is complete |
+
+`missing` reasons are `not_found`, `stale`, `unusable` and `conflicting`. No partial
+score is given, even when the available inputs would already be enough for a positive one.
+
+`max_age` has no default because the acceptable age of a reading is a local clinical decision.
+
+## Mapping
+
+| Input | LOINC | Accepted UCUM units |
+|-------|-------|---------------------|
+| Respiratory rate | 9279-1 | `/min`, `{breaths}/min` |
+| Systolic BP | 8480-6, alone or in panel 85354-9 | `mm[Hg]` |
+| Diastolic BP | 8462-4, alone or in panel 85354-9 | `mm[Hg]` |
+| GCS total | 9269-2 | `{score}`, `1` |
+| Urea | 22664-7 | `mmol/L` |
+| Urea nitrogen | 14937-7 | `mmol/L` (equal to urea in mmol/L) |
+| Urea | 3091-6 | `mg/dL`, x 10 / 60.056 |
+| Urea nitrogen (BUN) | 3094-0 | `mg/dL`, x 10 / 28.014 |
+| Body weight | 29463-7 | `kg`, `g`, `[lb_av]` |
+| Body height | 8302-2 | `cm`, `m`, `[in_i]` |
+
+Any other code or unit is not used. An uncoded unit, such as `"unit": "mmHg"` without
+the UCUM `system` and `code`, is also rejected.
+
+**Urea and BUN differ.** A result of 30 mg/dL is 10.7 mmol/L if it is urea nitrogen but
+5.0 mmol/L if it is urea, which falls on opposite sides of the CURB-65 threshold. The
+converted value is compared with the published > 7 mmol/L, which is about 19.6 mg/dL BUN.
+Rounded US versions of the rule (such as > 19 mg/dL) can differ close to that point.
+
+**qSOFA mentation** counts as altered when GCS is below 15.
+
+**CURB-65 confusion** is defined by a mental test score or disorientation, so it is not
+derived from GCS. Pass it as `Reading(value, observed_at, source)`.
+
+**Age** needs a full `Patient.birthDate`. A year or year and month is not enough.
+
+## Which observations are used
+
+The newest usable reading at `as_of` is used, if it is within `max_age`. An observation is skipped if:
+
+- its status is not `final`, `amended` or `corrected`
+- it has no `subject`, an unknown `modifierExtension`, or codes for two different analytes
+- its `subject` does not identify one patient across the bundle (`unsupported_subject`, see below)
+- it has no `effectiveDateTime` or `effectiveInstant` with a time and time zone
+- it was observed, or `issued`, after `as_of`, so a score for a past time does not use later results
+- it has no numeric value, has a comparator such as `>`, or is outside the range the API accepts
+
+If the newest reading is skipped, an older one that is still within `max_age` is used and
+the skipped one is listed in `issues`. Different values with the same newest time are `conflicting`,
+however small the difference, because it could cross a threshold.
+
+`ValueError` is raised for a bundle that mixes patients, has a `next` or `previous` page, or is not a
+`searchset`, `collection` or `document`. Merge all pages and drop those links first.
+
+**Same patient** means the same server and id, because two servers can use one id for different people.
+A relative reference (`Patient/1`) is resolved against the `fullUrl` of its own entry, as the
+[FHIR rules](https://hl7.org/fhir/R4/bundle.html#references) say. An absolute reference must equal the
+Patient entry's `fullUrl`; if that is absent, the bundle is refused. If the observation's entry has no
+RESTful `fullUrl`, a relative reference is matched on the id alone.
+
+Accepted `subject` references are `Patient/<id>`, `http(s)://<server>/Patient/<id>`, `urn:uuid:` and `urn:oid:`.
+All others are skipped:
+
+- **Contained patients (`#p`).** The id is [local to one resource](https://hl7.org/fhir/R4/references.html#contained),
+  so `#p` in two Observations can be two people.
+- **Versioned references (`Patient/1/_history/2`).** They are not resolved to a server. Remove the version upstream.
+- **Other resource types**, such as `Group/1`, which is several people.
+
+## Limits
+
+- If `issued` is absent, the adapter cannot tell when a result became available.
+- An amended result replaces the original in most servers. Scoring a past `as_of` then finds
+  the amendment `issued` too late and skips it; the original value cannot be recovered.
+- The adapter does not check adult age, suspected infection or pneumonia. The caller must
+  confirm that the score applies.
+
+## Sources
+
+- FHIR R4 [Observation](https://hl7.org/fhir/R4/observation.html),
+  [vital signs](https://hl7.org/fhir/R4/observation-vitalsigns.html) and
+  [Glasgow example](https://hl7.org/fhir/R4/observation-example-glasgow.html)
+- LOINC [22664-7](https://loinc.org/22664-7), [3091-6](https://loinc.org/3091-6),
+  [3094-0](https://loinc.org/3094-0), [14937-7](https://loinc.org/14937-7)
+- [Urea and urea nitrogen conversion](https://en.wikipedia.org/wiki/Blood_urea_nitrogen)
+- qSOFA: Singer 2016, DOI [10.1001/jama.2016.0287](https://doi.org/10.1001/jama.2016.0287);
+  Seymour 2016, DOI [10.1001/jama.2016.0288](https://doi.org/10.1001/jama.2016.0288).
+  GCS below 15 was confirmed from [qsofa.org](https://qsofa.org/what.php), not the paper's full text.
+- CURB-65: Lim 2003, DOI [10.1136/thorax.58.5.377](https://doi.org/10.1136/thorax.58.5.377)
