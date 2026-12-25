@@ -6,7 +6,13 @@ import pytest
 
 from app import main
 
-MODELS = {"news2": main.News2In, "curb65": main.Curb65In, "qsofa": main.QsofaIn, "bmi": main.BmiIn}
+MODELS = {
+    "news2": main.News2In,
+    "curb65": main.Curb65In,
+    "qsofa": main.QsofaIn,
+    "bmi": main.BmiIn,
+    "mews": main.MewsIn,
+}
 
 
 class FormParser(HTMLParser):
@@ -69,12 +75,14 @@ def test_input_limits_match_the_api(score, name):
     assert {key: float(FORMS[score][name][key]) for key in ("min", "max")} == limits
 
 
-def test_consciousness_options_match_the_api():
-    options = [option["value"] for option in FORMS["news2"]["consciousness"]["options"] if option["value"]]
-    assert options == list(main.News2In.model_fields["consciousness"].annotation.__args__)
+@pytest.mark.parametrize("score, name", [("news2", "consciousness"), ("mews", "avpu")])
+def test_consciousness_options_match_the_api(score, name):
+    options = [option["value"] for option in FORMS[score][name]["options"] if option["value"]]
+    assert options == list(MODELS[score].model_fields[name].annotation.__args__)
 
 
-def test_news2_steps_match_the_chart_resolution():
-    steps = {name: field["step"] for name, field in FORMS["news2"].items() if field["tag"] == "input"}
+@pytest.mark.parametrize("score", ["news2", "mews"])
+def test_steps_match_the_chart_resolution(score):
+    steps = {name: field["step"] for name, field in FORMS[score].items() if field["tag"] == "input"}
     assert steps.pop("temperature_c") == "0.1"
     assert set(steps.values()) == {"1"}

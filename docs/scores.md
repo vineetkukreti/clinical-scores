@@ -46,6 +46,13 @@ One point for each criterion, 0 to 3. A score of 2 or more is a positive screen.
 - Source: Singer M et al. JAMA 2016;315(8):801-10. DOI [10.1001/jama.2016.0287](https://doi.org/10.1001/jama.2016.0287), PMID 26903338.
 - Source: Seymour CW et al. JAMA 2016;315(8):762-74. DOI [10.1001/jama.2016.0288](https://doi.org/10.1001/jama.2016.0288), PMID 26903335.
 
+## MEWS
+
+Five parameters, 0 to 14. Bands, sources and the two values on which published copies of the table
+disagree are in [mews.md](mews.md). `tests/test_mews.py` checks them.
+
+- Source: Subbe CP et al. QJM 2001;94(10):521-6. DOI [10.1093/qjmed/94.10.521](https://doi.org/10.1093/qjmed/94.10.521), PMID 11588210.
+
 ## BMI
 
 Weight in kilograms divided by height in metres squared.

@@ -29,6 +29,12 @@ PROVENANCE: dict[str, dict] = {
             {"text": "Seymour CW et al. JAMA 2016;315(8):762-74", "doi": "10.1001/jama.2016.0288", "pmid": "26903335"},
         ],
     },
+    "mews": {
+        "version": "1.0.0",
+        "citations": [
+            {"text": "Subbe CP et al. QJM 2001;94(10):521-6", "doi": "10.1093/qjmed/94.10.521", "pmid": "11588210"},
+        ],
+    },
     "bmi": {
         "version": "1.0.0",
         "citations": [

@@ -1,4 +1,4 @@
-"""Clinical Scores: small stateless calculator API (NEWS2, CURB-65, qSOFA, BMI).
+"""Clinical Scores: small stateless calculator API (NEWS2, CURB-65, qSOFA, BMI, MEWS).
 
 Educational demo using published formulas. It stores nothing and logs no request
 bodies. Do not enter real patient data.
@@ -19,6 +19,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from . import ranges
 from . import scores
+from .mews import mews
 from .provenance import provenance
 
 API_KEY = os.getenv("API_KEY")  # when set, POST /api/* requires header X-API-Key
@@ -87,6 +88,14 @@ class BmiIn(BaseModel):
     height_cm: Number = Field(..., ge=30, le=250)
 
 
+class MewsIn(BaseModel):
+    resp_rate: WholeNumber = Field(..., ge=0, le=100)
+    pulse: WholeNumber = Field(..., ge=0, le=300)
+    sbp: WholeNumber = Field(..., ge=30, le=300)
+    temperature_c: Number = Field(..., ge=20, le=45)
+    avpu: Literal["alert", "voice", "pain", "unresponsive"]
+
+
 class RangeIn(BaseModel, extra="forbid", strict=True):
     """Omitted or null means "not measured". Unknown names are rejected, because a
     misspelt field would otherwise be reported as a missing observation. Strict
@@ -125,7 +134,7 @@ def index():
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "scores": ["news2", "curb65", "qsofa", "bmi"], "auth_required": bool(API_KEY)}
+    return {"status": "ok", "scores": ["news2", "curb65", "qsofa", "bmi", "mews"], "auth_required": bool(API_KEY)}
 
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
@@ -150,3 +159,12 @@ def post_news2(body: News2In):
 @app.post("/api/bmi", dependencies=[Depends(require_api_key)])
 def post_bmi(body: BmiIn):
     return {**scores.bmi(**body.model_dump()), "provenance": provenance("bmi"), "disclaimer": DISCLAIMER}
+
+
+@app.post("/api/mews", dependencies=[Depends(require_api_key)])
+def post_mews(body: MewsIn):
+    try:
+        result = mews(**body.model_dump())
+    except ValueError as exc:  # a temperature between chart bands, e.g. 38.45
+        raise HTTPException(422, str(exc)) from exc
+    return {**result, "provenance": provenance("mews"), "disclaimer": DISCLAIMER}

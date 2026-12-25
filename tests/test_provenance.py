@@ -14,6 +14,7 @@ BODIES = {
     ),
     "curb65": dict(confusion=False, urea_mmol_l=5, resp_rate=16, sbp=120, dbp=80, age=40),
     "qsofa": dict(resp_rate=16, altered_mentation=False, sbp=120),
+    "mews": dict(resp_rate=12, pulse=75, sbp=120, temperature_c=37.0, avpu="alert"),
     "bmi": dict(weight_kg=70, height_cm=170),
 }
 
