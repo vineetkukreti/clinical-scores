@@ -58,6 +58,11 @@ def test_reference_vectors(rr, pulse, sbp, temp, avpu, score, tier):
     assert result["score"] == sum(result["points"].values()) <= result["max_score"] == 14
 
 
+def test_urgent_review_hint_starts_at_five():
+    assert "urgent" not in mews(18, 105, 95, 37.5, "voice")["hint"]  # 4
+    assert "urgent" in mews(18, 112, 95, 37.5, "voice")["hint"]  # 5
+
+
 @pytest.mark.parametrize("override,points,name", [({"pulse": 40}, 2, "pulse"), ({"temperature_c": 35.0}, 0, "temperature")])
 def test_values_that_published_tables_disagree_on_are_flagged(override, points, name):
     result = mews(**{**NORMAL, **override})

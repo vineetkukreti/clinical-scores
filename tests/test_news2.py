@@ -89,7 +89,8 @@ def test_consciousness(level, points):
 def test_reference_vectors(changes, score, tier, red):
     result = news2(**changes)
     assert (result["score"], result["tier"], result["red_score_parameters"]) == (score, tier, red)
-    assert result["score"] == sum(result["points"].values()) <= result["max_score"]
+    assert result["score"] == sum(result["points"].values())
+    assert result["max_score"] == 20  # 3 for each of six parameters and 2 for oxygen, Chart 1
 
 
 def test_hint_separates_zero_from_one_to_four():

@@ -10,24 +10,27 @@ import pytest
 
 from app import scores
 
+# These functions accept fractional inputs, so each cut-off is also checked 0.1 away from the
+# published number: "30 or more" is not met by 29.9.
 # Lim et al. 2003: (inputs just missing the criterion, inputs just meeting it)
 CURB65 = [
     ([{"confusion": False}], [{"confusion": True}]),
     ([{"urea_mmol_l": 7}], [{"urea_mmol_l": 7.1}]),
-    ([{"resp_rate": 29}], [{"resp_rate": 30}]),
+    ([{"resp_rate": 29}, {"resp_rate": 29.9}], [{"resp_rate": 30}]),
     (
-        [{"sbp": 90, "dbp": 61}],
-        [{"sbp": 89, "dbp": 61}, {"sbp": 90, "dbp": 60}, {"sbp": 89, "dbp": 60}],  # either or both: one point
+        [{"sbp": 90, "dbp": 61}, {"sbp": 90, "dbp": 60.1}],
+        # either or both: one point
+        [{"sbp": 89, "dbp": 61}, {"sbp": 89.9, "dbp": 61}, {"sbp": 90, "dbp": 60}, {"sbp": 89, "dbp": 60}],
     ),
-    ([{"age": 64}], [{"age": 65}]),
+    ([{"age": 64}, {"age": 64.9}], [{"age": 65}]),
 ]
 CURB65_TIERS = {0: "low", 1: "low", 2: "moderate", 3: "high", 4: "high", 5: "high"}
 
 # Singer et al. 2016, Seymour et al. 2016
 QSOFA = [
-    ([{"resp_rate": 21}], [{"resp_rate": 22}]),
+    ([{"resp_rate": 21}, {"resp_rate": 21.9}], [{"resp_rate": 22}]),
     ([{"altered_mentation": False}], [{"altered_mentation": True}]),
-    ([{"sbp": 101}], [{"sbp": 100}]),
+    ([{"sbp": 101}, {"sbp": 100.1}], [{"sbp": 100}]),
 ]
 QSOFA_TIERS = {0: "low", 1: "low", 2: "high", 3: "high"}
 
