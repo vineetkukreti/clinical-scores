@@ -23,7 +23,7 @@ If a test run crashes or hangs, the check stops with an error. It does not count
 |---|---|
 | Every number one higher or lower (band edges, points, tiers, maximum score) | NEWS2 pulse band `90` becomes `91` |
 | Cut-offs shifted by a finer step where fractional input is accepted (0.1 for CURB-65 and qSOFA, 0.01 for BMI) | `resp_rate >= 30` becomes `>= 29.9` |
-| Last digit of a decimal number changed | BUN factor `10 / 28.014` becomes `10 / 28.013` |
+| Last digit of a decimal number changed | BMI cut-off `18.5` becomes `18.4` |
 | Arithmetic swapped | `*` and `/`, `+` and `-` |
 | Comparison swapped | `<` and `<=`, `>` and `>=`, `==` and `!=`, `in` and `not in`, `is` and `is not` |
 | `and` and `or` swapped | CURB-65 blood pressure needs both values low |
@@ -59,6 +59,15 @@ are now fewer errors to make. Tests were added for the other 57. The main gaps:
   `max_age` ago.
 
 The code handled all of these correctly. These were gaps in the tests, not errors in the results.
+
+### Rerun after the exact-arithmetic fix (26 December 2026)
+
+BMI 30 of 30, `inputs` 31 of 31 and `fhir` 455 of 455 are caught; the other targets were not rerun, because their code
+did not change. The gram factor was not pinned down (1/999 passed) and now is.
+
+This check had not revealed the errors fixed that day: a BMI or a converted urea exactly on a cut-off could fall on the
+wrong side, a reading could be dated wrongly when clocks go back, and a `Group` could be taken for a patient. The
+code was wrong there and no test asked, which a check that only adds errors to the code cannot show.
 
 ### First run, score rules only (same day)
 

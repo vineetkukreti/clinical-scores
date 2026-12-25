@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -139,6 +140,18 @@ def test_urea_and_urea_nitrogen_are_not_interchangeable(code, value, unit, mmol,
     assert out["result"]["criteria"]["urea_over_7"] is point
 
 
+# 7 mmol/L is 7 x 6.0056 = 42.0392 mg/dL of urea, or 7 x 2.8014 = 19.6098 mg/dL of urea nitrogen.
+@pytest.mark.parametrize("number", [float, Decimal])
+@pytest.mark.parametrize(
+    "code, value, point",
+    [("3091-6", "42.0392", False), ("3091-6", "42.0393", True), ("3094-0", "19.6098", False), ("3094-0", "19.6099", True)],
+)
+def test_converted_urea_of_exactly_7_scores_no_point(code, value, point, number):
+    out = curb(obs(code, number(value), "mg/dL"))
+    assert (out["inputs"]["urea_mmol_l"]["value"] == 7) is not point
+    assert out["result"]["criteria"]["urea_over_7"] is point
+
+
 @pytest.mark.parametrize(
     "weight, w_unit, height, h_unit",
     [(70, "kg", 170, "cm"), (70000, "g", 1.7, "m"), (154.3236, "[lb_av]", 66.92913, "[in_i]")],
@@ -159,10 +172,11 @@ def test_urea_factors_follow_from_the_molar_masses(code, molar_mass):
     assert value == pytest.approx(1000 / molar_mass, rel=1e-9)  # 100 mg/dL is 1000 mg/L
 
 
-def test_pound_is_exactly_its_legal_definition():
-    b = bundle(obs("29463-7", 100, "[lb_av]"), vital("height_cm", 170))
+@pytest.mark.parametrize("value, unit, kg", [(100, "[lb_av]", 45.359237), (70250, "g", 70.25)])
+def test_pound_and_gram_are_exactly_their_definitions(value, unit, kg):
+    b = bundle(obs("29463-7", value, unit), vital("height_cm", 170))
     out = fhir.bmi_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
-    assert out["inputs"]["weight_kg"]["value"] == pytest.approx(45.359237, rel=1e-12)
+    assert out["inputs"]["weight_kg"]["value"] == kg
 
 
 def test_other_documented_ucum_spellings_mean_the_same():
@@ -210,6 +224,7 @@ def test_freshness_compares_instants_across_offsets():
         ({"subject": {"reference": "#p"}}, "unsupported_subject"),
         ({"subject": {"reference": "Group/1"}}, "unsupported_subject"),
         ({"subject": {"reference": "https://a.example/fhir/Group/1"}}, "unsupported_subject"),
+        ({"subject": {"reference": "Patient/synthetic", "type": "Group"}}, "unsupported_subject"),
         ({"subject": {"reference": "https://a.example/fhir/Observation/1#/Patient/p"}}, "unsupported_subject"),
         ({"modifierExtension": [{"url": "http://example.org/negated"}]}, "unknown_modifier_extension"),
         ({"effectiveDateTime": "2026-01-10"}, "no_exact_observation_time"),
@@ -229,6 +244,7 @@ def test_freshness_compares_instants_across_offsets():
         ({"valueQuantity": {**qty(18, "/min"), "system": "http://example.org"}}, "unsupported_unit"),
         ({"valueQuantity": qty(18, ["/min"])}, "unsupported_unit"),
         ({"valueQuantity": qty(float("nan"), "/min")}, "out_of_range"),
+        ({"valueQuantity": qty(float("inf"), "/min")}, "out_of_range"),
         ({"valueQuantity": qty(-1, "/min")}, "out_of_range"),
         ({"valueQuantity": qty(10**400, "/min")}, "out_of_range"),
     ],
@@ -366,6 +382,25 @@ def test_confusion_freshness_limit_is_inclusive():
     assert missing(curb(obs("22664-7", 5, "mmol/L"), confusion=fhir.Reading(True, AS_OF - HOUR, "x"))) == {}
 
 
+# In New York 01:00 to 02:00 happens twice on 1 November 2026: first at UTC-4, then (fold=1) at UTC-5.
+@pytest.mark.parametrize(
+    "observed, as_of, reason",
+    [
+        ((1, 15, 1), (1, 45, 0), "unusable"),  # 06:15Z is 30 minutes after 05:45Z
+        ((1, 45, 0), (1, 45, 1), "fresh"),  # exactly one hour old
+        ((1, 44, 0), (1, 45, 1), "stale"),  # 61 minutes old
+        ((1, 45, 0), (1, 15, 1), "fresh"),  # 30 minutes old, though the clock reads earlier
+    ],
+)
+def test_confusion_age_is_real_time_when_clocks_go_back(observed, as_of, reason):
+    new_york = ZoneInfo("America/New_York")
+    observed, as_of = (datetime(2026, 11, 1, h, m, tzinfo=new_york, fold=fold) for h, m, fold in (observed, as_of))
+    out = fhir.curb65_from_bundle(
+        bundle(), as_of=as_of, max_age=MAX_AGE, confusion=fhir.Reading(True, observed, "clinician entry")
+    )
+    assert missing(out).get("confusion", "fresh") == reason
+
+
 @pytest.mark.parametrize(
     "born, expected",
     [("2025-01-11", {}), ("1896-01-10", {}), ("1895-01-10", {"age": "unusable"}), ("2026-01-11", {"age": "unusable"})],
@@ -425,6 +460,27 @@ def test_patient_matches_by_full_url():
     b = bundle(patient(), *[{**r, "subject": ref} for r in (vital("resp_rate", 18), *rest())])
     b["entry"][0]["fullUrl"] = "urn:uuid:1"
     assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+@pytest.mark.parametrize("kind", [None, "Patient", "http://hl7.org/fhir/StructureDefinition/Patient"])
+def test_subject_may_state_that_it_is_a_patient(kind):
+    subject = {"reference": "Patient/synthetic", "type": kind}
+    assert missing(qsofa(vital("resp_rate", 18, subject=subject), *rest())) == {}
+
+
+@pytest.mark.parametrize("urn", ["urn:uuid:255aaf22-c602-4f38-9506-1082f3a75bc4", "urn:oid:1.2.3"])
+@pytest.mark.parametrize("subject_resource", [None, {"resourceType": "Group", "type": "person", "actual": True}])
+def test_urn_subject_must_be_a_patient_in_the_bundle(urn, subject_resource):
+    readings = [{**r, "subject": {"reference": urn}} for r in (vital("resp_rate", 18), *rest())]
+    b = bundle(*readings)
+    if subject_resource:
+        b["entry"].append({"fullUrl": urn, "resource": subject_resource})
+    with pytest.raises(ValueError, match="not shown to be a Patient"):
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+    # A Patient that is a different entry does not vouch for it either.
+    b["entry"].append({"fullUrl": "urn:uuid:1", "resource": patient()})
+    with pytest.raises(ValueError, match="does not match"):
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
 
 
 def two_server_bundle(patient_url, observation_url, reference):

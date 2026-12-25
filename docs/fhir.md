@@ -53,6 +53,9 @@ score is given, even when the available inputs would already be enough for a pos
 Any other code or unit is not used. An uncoded unit, such as `"unit": "mmHg"` without
 the UCUM `system` and `code`, is also rejected.
 
+Conversions use exact fractions, so a value that is exactly on a threshold stays there: 42.0392 mg/dL of urea is
+7 mmol/L and scores no CURB-65 point.
+
 **Urea and BUN differ.** A result of 30 mg/dL is 10.7 mmol/L if it is urea nitrogen but
 5.0 mmol/L if it is urea, which falls on opposite sides of the CURB-65 threshold. The
 converted value is compared with the published > 7 mmol/L, which is about 19.6 mg/dL BUN.
@@ -61,7 +64,8 @@ Rounded US versions of the rule (such as > 19 mg/dL) can differ close to that po
 **qSOFA mentation** counts as altered when GCS is below 15.
 
 **CURB-65 confusion** is defined by a mental test score or disorientation, so it is not
-derived from GCS. Pass it as `Reading(value, observed_at, source)`.
+derived from GCS. Pass it as `Reading(value, observed_at, source)`. Its age is elapsed time, not the difference
+between clock readings, so it is right when clocks change.
 
 **Age** needs a full `Patient.birthDate`. A year or year and month is not enough.
 
@@ -135,12 +139,13 @@ Patient entry's `fullUrl`; if that is absent, the bundle is refused. If the obse
 RESTful `fullUrl`, a relative reference is matched on the id alone.
 
 Accepted `subject` references are `Patient/<id>`, `http(s)://<server>/Patient/<id>`, `urn:uuid:` and `urn:oid:`.
-All others are skipped:
+A `urn:` reference does not say what it names, so the bundle must contain the Patient with that `fullUrl`, or it is
+refused. All others are skipped:
 
 - **Contained patients (`#p`).** The id is [local to one resource](https://hl7.org/fhir/R4/references.html#contained),
   so `#p` in two Observations can be two people.
 - **Versioned references (`Patient/1/_history/2`).** They are not resolved to a server. Remove the version upstream.
-- **Other resource types**, such as `Group/1`, which is several people.
+- **Other resource types**, such as `Group/1`, which is several people, or a `subject.type` other than `Patient`.
 
 ## Limits
 

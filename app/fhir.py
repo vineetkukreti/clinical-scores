@@ -10,15 +10,18 @@ Mapping, unit conversions, exclusion rules and sources: docs/fhir.md.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
 from numbers import Real
 from typing import Any, Optional
 
 from . import scores
+from .inputs import exact
 
 LOINC = "http://loinc.org"
 SNOMED = "http://snomed.info/sct"
@@ -35,11 +38,14 @@ _RESTFUL_URL = re.compile(rf"(https?://.+)/{_RELATIVE.pattern}")
 # The only references that name one patient outside their own resource. "#p" is local
 # to one Observation, so the same text in two Observations can mean two people.
 _PATIENT_REFERENCE = re.compile(r"(?:https?://[^#]+/)?Patient/[A-Za-z0-9.-]{1,64}|urn:(?:uuid|oid):[^#]+")
+# Reference.type is optional, and may be written in full.
+_PATIENT_TYPES = (None, "Patient", "http://hl7.org/fhir/StructureDefinition/Patient")
 
 # mg/dL -> mmol/L is 10 / molar mass (g/mol). Urea nitrogen counts only the two N
 # atoms, so the same mg/dL number means 2.14 times more urea than whole-molecule urea.
-UREA_NITROGEN_MG_DL = 10 / 28.014
-UREA_MG_DL = 10 / 60.056
+# Factors are exact fractions, so a value on a cut-off stays on it (42.0392 mg/dL urea is 7 mmol/L).
+UREA_NITROGEN_MG_DL = Fraction(10_000, 28_014)
+UREA_MG_DL = Fraction(10_000, 60_056)
 
 
 @dataclass(frozen=True)
@@ -53,7 +59,7 @@ class Reading:
 
 @dataclass(frozen=True)
 class _Input:
-    codes: Mapping[str, Mapping[str, float]]  # LOINC code -> {UCUM code: factor}
+    codes: Mapping[str, Mapping[str, int | Fraction]]  # LOINC code -> {UCUM code: factor}
     low: float
     high: float
     positive: bool = False
@@ -82,8 +88,13 @@ _INPUTS: dict[str, _Input] = {
         0,
         100,
     ),
-    "weight_kg": _Input({"29463-7": {"kg": 1, "g": 0.001, "[lb_av]": 0.45359237}}, 0, 500, positive=True),
-    "height_cm": _Input({"8302-2": {"cm": 1, "m": 100, "[in_i]": 2.54}}, 30, 250),
+    "weight_kg": _Input(
+        {"29463-7": {"kg": 1, "g": Fraction(1, 1000), "[lb_av]": Fraction(45_359_237, 100_000_000)}},
+        0,
+        500,
+        positive=True,
+    ),
+    "height_cm": _Input({"8302-2": {"cm": 1, "m": 100, "[in_i]": Fraction(254, 100)}}, 30, 250),
 }
 _INPUT_FOR_CODE = {code: name for name, spec in _INPUTS.items() for code in spec.codes}
 
@@ -170,7 +181,8 @@ def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
     if quantity.get("system") != UCUM or not isinstance(unit, str) or unit not in factors:
         raise _Unusable("unsupported_unit")
     try:
-        value = float(raw) * factors[unit]
+        given = float(raw)
+        value = float(exact(given) * factors[unit]) if math.isfinite(given) else given
     except OverflowError:
         raise _Unusable("out_of_range") from None
     # The range comparison is also False for NaN and infinity.
@@ -178,7 +190,7 @@ def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
         raise _Unusable("out_of_range")
     if spec.integer and not value.is_integer():
         raise _Unusable("out_of_range")
-    return value, {"value": float(raw), "unit": unit, "loinc": code}
+    return value, {"value": given, "unit": unit, "loinc": code}
 
 
 def _categories(obs: dict) -> set[str]:
@@ -265,7 +277,7 @@ class _Chart:
                 reference = subject.get("reference") if isinstance(subject, dict) else None
                 if not isinstance(reference, str) or not reference:
                     raise _Unusable("no_subject")
-                if not _PATIENT_REFERENCE.fullmatch(reference):
+                if not _PATIENT_REFERENCE.fullmatch(reference) or subject.get("type") not in _PATIENT_TYPES:
                     raise _Unusable("unsupported_subject")
                 self._subjects.add(_resolve(reference, full_url))
                 if obs.get("modifierExtension") or element.get("modifierExtension"):
@@ -284,6 +296,9 @@ class _Chart:
         # Messages omit the references: they can identify a patient.
         if len(self._subjects) > 1 or len(self._patients) > 1:
             raise ValueError("Bundle mixes more than one patient")
+        # "urn:uuid:..." does not say what it names: it could be a Group, which is several people.
+        if not self._patients and any(reference.startswith("urn:") for reference in self._subjects):
+            raise ValueError("Observation subject is not shown to be a Patient; include the Patient in the Bundle")
         if self._subjects and self._patients:
             (reference,), ((full_url, patient),) = self._subjects, self._patients
             # Ids are unique only within a server, so an absolute reference must equal
@@ -328,9 +343,12 @@ def _reading(reading: Optional[Reading], as_of: datetime, max_age: timedelta) ->
         return "not_found"
     if not isinstance(reading.value, bool) or not reading.source or not _aware(reading.observed_at):
         return "unusable"
-    if reading.observed_at > as_of:
+    # Two datetimes that share a ZoneInfo are compared by wall clock, which is wrong for the hour
+    # that repeats when clocks go back. FHIR times have fixed offsets, so only this one needs it.
+    age = as_of.astimezone(timezone.utc) - reading.observed_at.astimezone(timezone.utc)
+    if age < timedelta(0):
         return "unusable"
-    if as_of - reading.observed_at > max_age:
+    if age > max_age:
         return "stale"
     return {"value": reading.value, "observed_at": reading.observed_at, "source": reading.source, "original": None}
 
