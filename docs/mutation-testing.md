@@ -1,15 +1,21 @@
 # Would the tests notice a wrong score?
 
 A passing test suite does not show which mistakes it would catch. `tools/mutation_check.py` measures that:
-it makes one small error in a scoring rule, runs the tests, and repeats for every such error.
+it makes one small error in a scoring rule, or in the code that feeds or combines scores, runs the tests, and
+repeats for every such error.
 
 ```bash
-python -m tools.mutation_check              # all scores
-python -m tools.mutation_check mews qsofa   # some scores
+python -m tools.mutation_check              # everything
+python -m tools.mutation_check mews fhir    # some targets
 ```
 
 It exits 1 if any error goes unnoticed and prints its location. The errors are made in temporary copies,
 never in the working tree. Use `--jobs` to limit parallel test runs (default: two fewer than the CPU count).
+
+The targets are the five scores, plus three whole modules: `inputs` (`app/inputs.py`), `fhir` (`app/fhir.py`)
+and `ranges` (`app/ranges.py`). New functions, classes and tables in those modules are covered automatically.
+
+If a test run crashes or hangs, the check stops with an error. It does not count as "caught".
 
 ## Errors it makes
 
@@ -17,19 +23,44 @@ never in the working tree. Use `--jobs` to limit parallel test runs (default: tw
 |---|---|
 | Every number one higher or lower (band edges, points, tiers, maximum score) | NEWS2 pulse band `90` becomes `91` |
 | Cut-offs shifted by a finer step where fractional input is accepted (0.1 for CURB-65 and qSOFA, 0.01 for BMI) | `resp_rate >= 30` becomes `>= 29.9` |
-| Comparison swapped | `<` and `<=`, `>` and `>=`, `==` and `!=` |
+| Last digit of a decimal number changed | BUN factor `10 / 28.014` becomes `10 / 28.013` |
+| Arithmetic swapped | `*` and `/`, `+` and `-` |
+| Comparison swapped | `<` and `<=`, `>` and `>=`, `==` and `!=`, `in` and `not in`, `is` and `is not` |
 | `and` and `or` swapped | CURB-65 blood pressure needs both values low |
 | The two results of a condition swapped | NEWS2 scale 2 uses the air bands for a patient on oxygen |
+| A check skipped, or half of its condition dropped | a FHIR result with status `entered-in-error` is scored |
+| `not` removed, `True` and `False` swapped, a list filter dropped | a GCS of 14.5 is accepted |
+| A code, unit or name in a table altered (the three modules only) | `{breaths}/min` is no longer recognised |
 
 ## Result (25 December 2026)
 
-| Score | Errors made | Caught before | Caught now |
+| Target | Errors made | Caught before | Caught now |
 |---|---|---|---|
-| NEWS2 | 180 | 179 | 180 |
-| CURB-65 | 34 | 30 | 34 |
-| qSOFA | 17 | 15 | 17 |
-| BMI | 21 | 21 | 21 |
-| MEWS | 103 | 102 | 103 |
+| NEWS2 | 201 | 201 | 201 |
+| CURB-65 | 38 | 38 | 38 |
+| qSOFA | 17 | 17 | 17 |
+| BMI | 30 | 30 | 30 |
+| MEWS | 116 | 116 | 116 |
+| `inputs` | 31 | 30 | 31 |
+| `fhir` | 454, now 447 | 397 | 447 |
+| `ranges` | 68, now 66 | 65 | 66 |
+
+"Before" is the state with 702 passing tests. 61 errors went unnoticed, all in the three modules.
+Four of them could not change any result, because the code was redundant; it was simplified, which is why there
+are now fewer errors to make. Tests were added for the other 57. The main gaps:
+
+- **Unit factors:** the last digit of the urea, urea nitrogen and pound factors could change. The urea factors are
+  now checked against molar masses worked out in the test from atomic weights.
+- **Documented but untested:** the units `{breaths}/min`, `{beats}/min` and `1` (GCS), `amended` and `corrected`
+  results, `effectiveInstant`, and `searchset` and `document` bundles.
+- **Safety checks:** a unit from another code system, a modifier extension on one part of a blood pressure panel or
+  on the Patient, a negative weight, and a negative `max_age` could be accepted.
+- **Exact limits:** ages 0 and 130, a reading taken or issued exactly at `as_of`, and confusion recorded exactly
+  `max_age` ago.
+
+The code handled all of these correctly. These were gaps in the tests, not errors in the results.
+
+### First run, score rules only (same day)
 
 The eight errors that 625 passing tests had missed, each now covered by a test:
 
@@ -48,7 +79,7 @@ discuss fractional values.
 - It shows that the tests pin the rules down, not that the rules match the publications. If code and tests
   share a transcription mistake, every error is still "caught". In particular, the original MEWS table
   has not been checked ([mews.md](mews.md)).
-- It covers the score rules only, not input checks (`app/inputs.py`), FHIR unit conversion, score ranges
-  or the web page, and it does not change the wording of tiers and hints.
+- It does not cover the request models in `app/main.py`, the web page or the `evaluation` package, and it does not
+  change the wording of tiers, hints and messages, or text used inside functions.
 - It makes one error at a time.
 - It says nothing about clinical performance.

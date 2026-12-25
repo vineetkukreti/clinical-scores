@@ -1,10 +1,10 @@
 """Would the tests notice a wrong score? Run from the repository root:
 
-    python -m tools.mutation_check [score ...]
+    python -m tools.mutation_check [target ...]
 
-Makes one small error at a time in a scoring rule (a shifted cut-off, a changed point
-value, `<` for `<=`, ...), runs the tests against each, and reports the share caught
-per score. Exits 1 if any error goes unnoticed. The working tree is never modified: each
+Makes one small error at a time in a scoring rule or in the code that feeds it (a shifted
+cut-off, a changed point value, `<` for `<=`, a skipped check, a wrong unit factor, ...),
+runs the tests against each, and reports the share caught per target. Exits 1 if any error goes unnoticed. The working tree is never modified: each
 error is made in a temporary copy. Scope and limits: docs/mutation-testing.md.
 """
 
@@ -12,26 +12,32 @@ from __future__ import annotations
 
 import argparse
 import ast
+import multiprocessing
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 COPIED = ("app", "docs", "evaluation", "tests", "tools", "pytest.ini", "README.md")
 TIMEOUT_S = 300
+# Only third-party modules: the code under test must be imported from each copy.
+_PROCESSES = multiprocessing.get_context("spawn" if sys.platform == "win32" else "forkserver")
+if sys.platform != "win32":
+    _PROCESSES.set_forkserver_preload(["pytest", "fastapi.testclient"])
 
 
 @dataclass(frozen=True)
 class Target:
-    """The code that defines one score.
+    """The code that defines one score, or a module that supplies or combines score inputs.
 
-    `names` are functions, or prefixes of table names. `tests` are the files most likely to
+    `names` are functions, or prefixes of table names; empty means the whole module, so code
+    added to it later is covered too. `tests` are the files most likely to
     notice an error; they run first. `step` is the shift applied to cut-offs compared with an
     input that may be fractional; None means whole steps only.
     """
@@ -52,6 +58,9 @@ TARGETS = {
         ("mews", "_SBP", "_PULSE", "_RESP_RATE", "_TEMP_TENTHS", "_AVPU", "_points", "_steps"),
         ("tests/test_mews.py",),
     ),
+    "inputs": Target("app/inputs.py", (), ("tests/test_inputs.py",)),
+    "fhir": Target("app/fhir.py", (), ("tests/test_fhir.py", "tests/test_fhir_news2.py")),
+    "ranges": Target("app/ranges.py", (), ("tests/test_ranges.py",)),
 }
 
 SWAPS = {
@@ -63,6 +72,14 @@ SWAPS = {
     ast.NotEq: ast.Eq,
     ast.And: ast.Or,
     ast.Or: ast.And,
+    ast.In: ast.NotIn,
+    ast.NotIn: ast.In,
+    ast.Is: ast.IsNot,
+    ast.IsNot: ast.Is,
+    ast.Add: ast.Sub,
+    ast.Sub: ast.Add,
+    ast.Mult: ast.Div,
+    ast.Div: ast.Mult,
 }
 
 
@@ -78,6 +95,8 @@ def _is_number(node: ast.AST) -> bool:
 
 
 def _defines(statement: ast.stmt, names: tuple[str, ...]) -> bool:
+    if not names:
+        return isinstance(statement, (ast.FunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign))
     if isinstance(statement, ast.FunctionDef):
         return statement.name in names
     if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name):
@@ -90,6 +109,21 @@ def _edits(node: ast.AST, step: float | None) -> Iterator[tuple[object, str, obj
     if _is_number(node):
         for delta in (-1, 1):
             yield node, "value", node.value + delta
+        if not float(node.value).is_integer():  # a slip in the last digit of a unit factor
+            places = -Decimal(str(node.value)).as_tuple().exponent
+            for sign in (-1, 1):
+                yield node, "value", round(node.value + sign * 10**-places, places)
+    elif isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        yield node, "value", not node.value
+    elif isinstance(node, ast.If):
+        yield node, "test", ast.Constant(False)
+    elif isinstance(node, ast.comprehension):
+        for i in range(len(node.ifs)):
+            yield node, "ifs", node.ifs[:i] + node.ifs[i + 1 :]
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        yield node, "operand", ast.UnaryOp(ast.Not(), node.operand)
+    elif isinstance(node, ast.BinOp) and type(node.op) in SWAPS:
+        yield node, "op", SWAPS[type(node.op)]()
     elif isinstance(node, ast.Compare):
         for i, op in enumerate(node.ops):
             if type(op) in SWAPS:
@@ -101,6 +135,27 @@ def _edits(node: ast.AST, step: float | None) -> Iterator[tuple[object, str, obj
                     yield limit, "value", round(limit.value + delta, 6)
     elif isinstance(node, ast.BoolOp):
         yield node, "op", SWAPS[type(node.op)]()
+        for i in range(len(node.values)):
+            yield node, "values", node.values[:i] + node.values[i + 1 :]
+
+
+def _table_text(statement: ast.stmt) -> Iterator[tuple[object, str, object]]:
+    """Alter each text in a table (codes, units, names). Messages inside functions are left alone."""
+    if isinstance(statement, (ast.Assign, ast.AnnAssign)):
+        for node in ast.walk(statement.value):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                yield node, "value", node.value + "0"
+
+
+def _code(statement: ast.stmt) -> Iterator[ast.AST]:
+    """Every node that can change behaviour: not decorators or type annotations."""
+    pending = [statement]
+    while pending:
+        node = pending.pop(0)
+        yield node
+        for field, value in ast.iter_fields(node):
+            if field not in ("decorator_list", "annotation", "returns"):
+                pending += [n for n in (value if isinstance(value, list) else [value]) if isinstance(n, ast.AST)]
 
 
 def mutants(source: str, target: Target) -> list[Mutant]:
@@ -111,17 +166,21 @@ def mutants(source: str, target: Target) -> list[Mutant]:
         if not _defines(statement, target.names):
             continue
         before = ast.unparse(statement).splitlines()
-        for node in ast.walk(statement):
-            for owner, attribute, value in _edits(node, target.step):
+        text = list(_table_text(statement)) if not target.names else []
+        for node in list(_code(statement)):
+            edits = [*_edits(node, target.step), *(edit for edit in text if edit[0] is node)]
+            line = node.target.lineno if isinstance(node, ast.comprehension) else getattr(node, "lineno", 0)
+            for owner, attribute, value in edits:
                 original = getattr(owner, attribute)
                 setattr(owner, attribute, value)
-                found.append(Mutant(node.lineno, _describe(before, statement), ast.unparse(tree)))
+                found.append(Mutant(line, _describe(before, statement), ast.unparse(tree)))
                 setattr(owner, attribute, original)
             if isinstance(node, ast.IfExp):
                 node.body, node.orelse = node.orelse, node.body
-                found.append(Mutant(node.lineno, _describe(before, statement), ast.unparse(tree)))
+                found.append(Mutant(line, _describe(before, statement), ast.unparse(tree)))
                 node.body, node.orelse = node.orelse, node.body
-    return found
+    # Two kinds of error can give the same code, e.g. a shift by 0.1 and by the last digit.
+    return list({mutant.source: mutant for mutant in reversed(found)}.values())[::-1]
 
 
 def _describe(before: list[str], statement: ast.stmt) -> str:
@@ -151,18 +210,42 @@ def tests_pass(path: str, source: str, first: tuple[str, ...] = ()) -> bool:
         return (not first or _pytest(folder, *first)) and _pytest(folder, "--ignore=tests/test_mutation_check.py")
 
 
+def _run_pytest(folder: str, arguments: tuple[str, ...]) -> None:
+    """Run pytest in this process, seeing only the copy in `folder`. Its exit code goes to a file."""
+    os.chdir(folder)
+    sys.dont_write_bytecode = True
+    sys.path[:] = [folder, *(p for p in sys.path if p and Path(p).resolve() != ROOT)]
+    with open("pytest-output.txt", "w", encoding="utf-8") as output:
+        os.dup2(output.fileno(), 1)
+        os.dup2(output.fileno(), 2)
+    if any(name.split(".")[0] in ("app", "evaluation", "tests") for name in sys.modules):
+        raise RuntimeError("the original code is already loaded, so the copy would not be tested")
+    import pytest
+
+    code = int(pytest.main(["-q", "-x", "-p", "no:cacheprovider", *arguments]))
+    Path(folder, "pytest-exit-code.txt").write_text(str(code), encoding="utf-8")
+
+
 def _pytest(folder: str, *arguments: str) -> bool:
-    run = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *arguments],
-        cwd=folder,
-        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        capture_output=True,
-        text=True,
-        timeout=TIMEOUT_S,
-    )
-    if run.returncode not in (0, 1):  # 1 is "a test failed"; anything else proves nothing
-        raise RuntimeError(f"pytest did not run properly (exit {run.returncode}):\n{run.stdout[-2000:]}{run.stderr[-2000:]}")
-    return run.returncode == 0
+    # A new process each time, but forked from one that has already imported the slow libraries.
+    # The result comes back in a file: starting processes from several threads can lose an exit
+    # status, and a crash, which leaves no file, must not look like a failed test.
+    result = Path(folder, "pytest-exit-code.txt")
+    result.unlink(missing_ok=True)
+    run = _PROCESSES.Process(target=_run_pytest, args=(folder, arguments))
+    run.start()
+    run.join(TIMEOUT_S)
+    if run.exitcode is None:
+        run.terminate()
+        run.join()
+        raise RuntimeError(f"pytest did not finish within {TIMEOUT_S} s")
+    # 0 is "all passed" and 1 "a test failed"; anything else, such as a crash, proves nothing.
+    code = int(result.read_text(encoding="utf-8")) if result.exists() else None
+    if code not in (0, 1):
+        output = Path(folder, "pytest-output.txt")
+        text = output.read_text(encoding="utf-8") if output.exists() else ""
+        raise RuntimeError(f"pytest did not run properly (exit {code}):\n{text[-4000:]}")
+    return code == 0
 
 
 def check(
@@ -170,12 +253,12 @@ def check(
 ) -> dict[str, tuple[int, list[Mutant]]]:
     """Return {score: (errors made, errors no test noticed)}."""
     sources = {TARGETS[name].path: (ROOT / TARGETS[name].path).read_text(encoding="utf-8") for name in names}
-    for path, source in sources.items():
-        # Same rewriting as the mutants, no error: a failure here would count as "caught".
-        if not passes(path, ast.unparse(ast.parse(source)), ()):
-            raise RuntimeError("The tests already fail without any error added; fix that first")
     results = {}
     with ThreadPoolExecutor(jobs) as pool:
+        # Same rewriting as the mutants, no error: a failure here would count as "caught".
+        unchanged = [(path, ast.unparse(ast.parse(source)), ()) for path, source in sources.items()]
+        if not all(pool.map(lambda case: passes(*case), unchanged)):
+            raise RuntimeError("The tests already fail without any error added; fix that first")
         for name in names:
             target = TARGETS[name]
             made = mutants(sources[target.path], target)

@@ -40,6 +40,40 @@ def test_makes_each_kind_of_error_in_the_named_code_only():
     assert all("value < 5" in mutant.source for mutant in made)
 
 
+MODULE = """
+RATE = 10 / 28.014
+UNITS: dict = {"kg": True}
+
+@dataclass(frozen=True)
+class Chart:
+    def read(self, value: int = 0):
+        if value is None or not self.ok:
+            raise ValueError("no value")
+        return [v for v in value if v in UNITS]
+"""
+
+
+def test_whole_module_target_covers_tables_checks_and_methods():
+    made = mutants(MODULE, Target("", (), ()))
+    sources = [mutant.source for mutant in made]
+    for expected in (
+        "10 / 28.013",  # last digit of a unit factor
+        "10 * 28.014",
+        "'kg0'",  # altered unit or code
+        "{'kg': False}",
+        "if False:",  # check skipped
+        "if value is None:",  # half of a condition dropped
+        "if not self.ok:",
+        "value is not None or",
+        "not not self.ok",
+        "[v for v in value]",  # filter dropped
+        "v not in UNITS",
+    ):
+        assert any(expected in source for source in sources), expected
+    assert all("frozen=True" in source and "'no value'" in source for source in sources)
+    assert all(mutant.line for mutant in made)
+
+
 def test_each_mutant_differs_from_the_original_and_from_the_others():
     original = ast.unparse(ast.parse(RULE))
     sources = [mutant.source for mutant in mutants(RULE, Target("", ("rule", "_BANDS"), (), step=0.1))]
@@ -62,10 +96,10 @@ def test_every_target_still_names_existing_code(name):
     assert all((mutation_check.ROOT / path).is_file() for path in target.tests)
 
 
-def test_every_scored_endpoint_has_a_target():
+def test_every_score_and_every_module_that_feeds_it_has_a_target():
     from app.provenance import PROVENANCE
 
-    assert set(TARGETS) == set(PROVENANCE)
+    assert set(TARGETS) == {*PROVENANCE, "inputs", "fhir", "ranges"}
 
 
 def test_unnoticed_errors_are_reported_and_fail_the_run(monkeypatch, capsys):
@@ -86,6 +120,18 @@ def test_unnoticed_errors_are_reported_and_fail_the_run(monkeypatch, capsys):
 def test_refuses_to_run_when_the_tests_already_fail():
     with pytest.raises(RuntimeError, match="already fail"):
         check(["qsofa"], lambda path, source, first: False)
+
+
+def test_a_run_tests_the_copy_and_reports_its_result(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "scores.py").write_text("ONLY_IN_THE_COPY = 1")
+    (tmp_path / "test_good.py").write_text("from app.scores import ONLY_IN_THE_COPY\ndef test(): pass")
+    (tmp_path / "test_bad.py").write_text("def test(): assert False")
+    (tmp_path / "test_crash.py").write_text("import os\ndef test(): os._exit(1)")
+    assert mutation_check._pytest(str(tmp_path), "test_good.py") is True
+    assert mutation_check._pytest(str(tmp_path), "test_bad.py") is False
+    with pytest.raises(RuntimeError, match="did not run properly"):  # exit 1, but not from a failed test
+        mutation_check._pytest(str(tmp_path), "test_crash.py")
 
 
 def test_a_test_run_that_breaks_is_not_counted_as_caught(tmp_path):
