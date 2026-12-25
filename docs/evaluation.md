@@ -66,7 +66,7 @@ Ratios with a zero denominator are `None` (`n/a` in the table), never zero.
   results reported after sampling, such as blood tests. If it is omitted, the
   measurement time is used, which is optimistic for laboratory data.
 - Scores at or after the event are ignored.
-- A missing or stale input gives no score, and the input is named in
+- A missing (`None` or NaN) or stale input gives no score, and the input is named in
   `ScoredPoint.unusable`. Nothing is imputed. Maximum ages have no defaults
   because they are a clinical decision.
 

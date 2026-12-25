@@ -3,6 +3,7 @@
 import math
 import random
 import re
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,11 @@ def test_auroc_matches_pairwise_definition():
         assert auroc(data) == pytest.approx(pairwise)
 
 
+def test_auroc_rejects_nan_instead_of_looping_forever():
+    with pytest.raises(ValueError, match="NaN"):
+        auroc([(math.nan, True), (1, False)])
+
+
 def test_monotone_in_threshold_and_horizon():
     rng = random.Random(1)
     cohort = [
@@ -165,6 +171,20 @@ def test_missing_and_stale_inputs_give_no_score():
     point = score_at(ms, 5.5, qsofa_score, QSOFA_AGE)
     assert point.score is None
     assert set(point.unusable) == {"resp_rate", "altered_mentation", "sbp"}  # stale, null, absent
+
+
+@pytest.mark.parametrize("absent", [None, math.nan, Decimal("NaN")])
+def test_nan_is_missing_not_normal(absent):
+    ms = [Measurement("resp_rate", 24, 1), Measurement("altered_mentation", False, 1), Measurement("sbp", absent, 1)]
+    point = score_at(ms, 2, lambda values: 1, QSOFA_AGE)  # a scorer that does not check its inputs
+    assert (point.score, point.unusable) == (None, ("sbp",))
+
+
+def test_maximum_age_boundary_survives_float_rounding():
+    ms = [Measurement("k", 1, 0.7)]
+    assert 0.8 - 0.7 > 0.1
+    assert score_at(ms, 0.8, lambda v: v["k"], {"k": 0.1}).score == 1
+    assert score_at(ms, 0.81, lambda v: v["k"], {"k": 0.1}).score is None
 
 
 def test_corrected_result_replaces_the_original_once_reported():

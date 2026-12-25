@@ -16,6 +16,19 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 
+_EPS = 1e-9  # keeps "exactly at the maximum age" usable despite float rounding
+
+
+def _is_missing(value: Any) -> bool:
+    """None, or a NaN of any numeric type (the only values not equal to themselves)."""
+    if value is None:
+        return True
+    try:
+        return bool(value != value)
+    except (TypeError, ValueError):  # e.g. pandas.NA, whose comparisons are neither true nor false
+        return True
+
+
 @dataclass(frozen=True)
 class Measurement:
     name: str
@@ -75,7 +88,7 @@ def score_at(
     unusable = tuple(
         name
         for name, limit in max_age_h.items()
-        if name not in latest or latest[name].value is None or at_h - latest[name].measured_h > limit
+        if name not in latest or _is_missing(latest[name].value) or at_h - latest[name].measured_h > limit + _EPS
     )
     if unusable:
         return ScoredPoint(at_h, None, unusable)

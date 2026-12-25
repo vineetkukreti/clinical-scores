@@ -105,9 +105,13 @@ def wilson_interval(successes: int, total: int, z: float = _Z95) -> tuple[float,
 def auroc(labelled: Iterable[tuple[float, bool]]) -> Optional[float]:
     """AUROC as the Mann-Whitney probability, counting ties as one half.
 
-    Returns None unless both classes are present.
+    Returns None unless both classes are present. Raises ValueError for a NaN score,
+    which has no rank.
     """
-    ordered = sorted(labelled, key=lambda pair: pair[0])
+    pairs = list(labelled)
+    if any(math.isnan(score) for score, _ in pairs):
+        raise ValueError("scores must not be NaN; leave unscored observations out")
+    ordered = sorted(pairs, key=lambda pair: pair[0])
     positives = sum(1 for _, label in ordered if label)
     negatives = len(ordered) - positives
     if not positives or not negatives:
