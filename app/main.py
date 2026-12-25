@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, BeforeValidator, Field
 
+from . import ranges
 from . import scores
 
 API_KEY = os.getenv("API_KEY")  # when set, POST /api/* requires header X-API-Key
@@ -83,6 +84,37 @@ class News2In(BaseModel):
 class BmiIn(BaseModel):
     weight_kg: Number = Field(..., gt=0, le=500)
     height_cm: Number = Field(..., ge=30, le=250)
+
+
+class RangeIn(BaseModel, extra="forbid", strict=True):
+    """Omitted or null means "not measured". Unknown names are rejected, because a
+    misspelt field would otherwise be reported as a missing observation. Strict
+    types stop `true` being read as the number 1."""
+
+
+class Curb65RangeIn(RangeIn):
+    confusion: Optional[bool] = None
+    urea_mmol_l: Optional[float] = Field(None, ge=0, le=100)
+    resp_rate: Optional[float] = Field(None, ge=0, le=100)
+    sbp: Optional[float] = Field(None, ge=30, le=300)
+    dbp: Optional[float] = Field(None, ge=10, le=200)
+    age: Optional[float] = Field(None, ge=0, le=130)
+
+
+class QsofaRangeIn(RangeIn):
+    resp_rate: Optional[float] = Field(None, ge=0, le=100)
+    altered_mentation: Optional[bool] = None
+    sbp: Optional[float] = Field(None, ge=30, le=300)
+
+
+@app.post("/api/curb65/range", dependencies=[Depends(require_api_key)])
+def post_curb65_range(body: Curb65RangeIn):
+    return {**ranges.curb65_range(**body.model_dump()), "disclaimer": DISCLAIMER}
+
+
+@app.post("/api/qsofa/range", dependencies=[Depends(require_api_key)])
+def post_qsofa_range(body: QsofaRangeIn):
+    return {**ranges.qsofa_range(**body.model_dump()), "disclaimer": DISCLAIMER}
 
 
 @app.get("/")
