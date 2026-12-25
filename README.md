@@ -66,9 +66,14 @@ docker run -p 8000:8000 clinical-scores
 
 ## Tests
 
+`ModuleNotFoundError: No module named 'fastapi'` means the dependencies are not installed for the `python` in use.
+GitHub Actions runs the same commands on Python 3.12 and 3.14 for every pull request.
+
+Inside the virtual environment from [Setup](#setup):
+
 ```bash
-pip install pytest httpx
-pytest
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
 ## Status
