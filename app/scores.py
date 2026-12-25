@@ -6,7 +6,7 @@ Thresholds and citations are documented in docs/scores.md.
 
 from __future__ import annotations
 
-from .inputs import flag, number
+from .inputs import exact, flag, number
 
 
 def curb65(
@@ -76,7 +76,7 @@ def bmi(weight_kg: float, height_cm: float) -> dict:
     """
     weight_kg = number("weight_kg", weight_kg, allow_zero=False)
     height_cm = number("height_cm", height_cm, allow_zero=False)
-    value = weight_kg / (height_cm / 100) ** 2
+    value = exact(weight_kg) / (exact(height_cm) / 100) ** 2
     if value < 18.5:
         category = "underweight"
     elif value < 25:
@@ -85,7 +85,7 @@ def bmi(weight_kg: float, height_cm: float) -> dict:
         category = "overweight"
     else:
         category = "obese"
-    return {"bmi": round(value, 1), "category": category}
+    return {"bmi": round(float(value), 1), "category": category}
 
 
 # NEWS2 bands, transcribed from Chart 1 ("The NEWS scoring system") of the RCP report cited

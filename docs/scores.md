@@ -65,6 +65,9 @@ Weight in kilograms divided by height in metres squared.
 | obese | >= 30 |
 
 - The returned `bmi` is rounded to one decimal but the category uses the unrounded value, so 24.98 is returned as `25.0` and `normal`.
+- Weight and height are used as the exact decimals given, so a BMI of exactly 25 is `overweight` at every height. Rule
+  version 1.0.0 used floating-point arithmetic and could put a value on a cut-off in the category below: 30.25 kg at
+  110 cm is exactly 25 but was returned as `normal`. Version 1.0.1 corrects this.
 - Adult categories only.
 - Source: WHO Technical Report Series 894, 2000. PMID 11234459 (no DOI).
 

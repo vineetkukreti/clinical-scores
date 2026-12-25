@@ -36,7 +36,7 @@ PROVENANCE: dict[str, dict] = {
         ],
     },
     "bmi": {
-        "version": "1.0.0",
+        "version": "1.0.1",
         "citations": [
             {"text": "WHO Technical Report Series 894, 2000", "doi": None, "pmid": "11234459"},
         ],

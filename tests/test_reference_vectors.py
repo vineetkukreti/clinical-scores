@@ -66,3 +66,30 @@ def test_bmi_category_edges(value, category):
 
 def test_bmi_category_uses_unrounded_value():
     assert scores.bmi(24.98, 100) == {"bmi": 25.0, "category": "normal"}
+
+
+# Expected results by hand: 25 x 1.10^2 = 30.25, 30 x 1.10^2 = 36.3, 18.5 x 1.60^2 = 47.36, 25 x 1.62^2 = 65.61.
+@pytest.mark.parametrize(
+    "height_cm, weight_kg, bmi, category",
+    [
+        (110, 30.25, 25.0, "overweight"),
+        (110, 30.24, 25.0, "normal"),
+        (110, 36.3, 30.0, "obese"),
+        (160, 47.36, 18.5, "normal"),
+        (160, 47.35, 18.5, "underweight"),
+        (162, 65.61, 25.0, "overweight"),
+    ],
+)
+def test_bmi_exactly_on_a_cut_off_at_other_heights(height_cm, weight_kg, bmi, category):
+    assert scores.bmi(weight_kg, height_cm) == {"bmi": bmi, "category": category}
+
+
+def test_bmi_cut_offs_hold_at_every_height():
+    """Weights are built in whole numbers, so no rounding in the test can hide one in the code."""
+    below = {185: "underweight", 250: "normal", 300: "overweight"}
+    at = {185: "normal", 250: "overweight", 300: "obese"}
+    for height_cm in range(100, 251):
+        for tenths in at:
+            units = tenths * height_cm**2  # weight in 1/100000 kg
+            for weight, expected in ((units, at), (units - 1, below)):
+                assert scores.bmi(weight / 100_000, height_cm)["category"] == expected[tenths], (height_cm, tenths)

@@ -8,6 +8,7 @@ reject such values instead of imputing them.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from numbers import Real
 
 
@@ -33,6 +34,15 @@ def number(field: str, value: object, *, allow_zero: bool = True) -> float:
     if result < 0 or (result == 0 and not allow_zero):
         raise InvalidInputError(field, "must be zero or more" if allow_zero else "must be greater than zero")
     return result
+
+
+def exact(value: float) -> Fraction:
+    """Return the decimal number that a finite float was written as, e.g. 1.1 as 11/10.
+
+    For arithmetic before a comparison with a cut-off. Float rounding can move a result that is
+    exactly on the cut-off to the wrong side: 30.25 / 1.1**2 gives 24.999999999999996, not 25.
+    """
+    return Fraction(str(float(value)))
 
 
 def flag(field: str, value: object) -> bool:
