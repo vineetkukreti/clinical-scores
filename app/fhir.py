@@ -14,7 +14,7 @@ import math
 import operator
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
@@ -127,7 +127,7 @@ class _Moment:
 
     start: datetime  # cut off after the microsecond
     beyond: Fraction = Fraction(0)  # the digits after that, as a fraction of a microsecond
-    shown: Optional[datetime] = field(default=None, compare=False)  # rounded up, for output; None if exact
+    shown: Optional[datetime] = None  # rounded up, for output; None if exact
 
     def isoformat(self) -> str:
         return (self.shown or self.start).isoformat()

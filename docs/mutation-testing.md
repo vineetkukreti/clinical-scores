@@ -89,6 +89,12 @@ condition, now removed. The other targets were not rerun, because their code did
 `fhir` 555 of 555 are caught. The first run missed one: a redundant choice between equal values, now removed. The other
 targets were not rerun, because their code did not change.
 
+### Rerun after the checks for patient identity and exact times (27 December 2026)
+
+`fhir` 567 of 567 are caught. The first run missed one: a redundant option on a class, now removed. The other targets
+were not rerun, because their code did not change. This check had not revealed the two errors fixed that day either: a
+Patient without an id matched the text `Patient/None`, and times less than a microsecond apart counted as equal.
+
 ### First run, score rules only (25 December 2026)
 
 The eight errors that 625 passing tests had missed, each now covered by a test:
