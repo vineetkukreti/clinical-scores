@@ -152,6 +152,20 @@ def test_converted_urea_of_exactly_7_scores_no_point(code, value, point, number)
     assert out["result"]["criteria"]["urea_over_7"] is point
 
 
+@pytest.mark.parametrize("value", ["7.0000000000000001", "6.9999999999999999999"])
+def test_digits_that_a_float_would_drop_are_refused_not_rounded_onto_the_cut_off(value):
+    assert float(value) == 7
+    out = curb(obs("22664-7", Decimal(value), "mmol/L"))
+    assert missing(out) == {"urea_mmol_l": "unusable"}
+    assert [i["reason"] for i in out["issues"]] == ["too_many_digits"]
+
+
+@pytest.mark.parametrize("value, point", [("7", False), ("7.000", False), ("7.1", True), ("7.000000000000001", True)])
+def test_decimal_that_a_float_can_hold_is_scored(value, point):
+    out = curb(obs("22664-7", Decimal(value), "mmol/L"))
+    assert out["result"]["criteria"]["urea_over_7"] is point
+
+
 @pytest.mark.parametrize(
     "weight, w_unit, height, h_unit",
     [(70, "kg", 170, "cm"), (70000, "g", 1.7, "m"), (154.3236, "[lb_av]", 66.92913, "[in_i]")],
@@ -234,6 +248,8 @@ def test_freshness_compares_instants_across_offsets():
         ({"effectiveDateTime": "2026-01-10T12:00:01Z"}, "observed_after_as_of"),
         ({"issued": "2026-01-10T12:00:01Z"}, "issued_after_as_of"),
         ({"issued": "yesterday"}, "invalid_issued_time"),
+        ({"issued": "2026-01-10T11:49:59Z"}, "issued_before_observed"),
+        ({"effectiveDateTime": "2026-01-10T12:05:00Z", "issued": "2026-01-10T11:50:00Z"}, "issued_before_observed"),
         ({"valueQuantity": None}, "no_value"),
         ({"dataAbsentReason": {"text": "refused"}}, "no_value"),
         ({"valueQuantity": qty(True, "/min")}, "no_value"),
@@ -248,6 +264,10 @@ def test_freshness_compares_instants_across_offsets():
         ({"valueQuantity": qty(float("inf"), "/min")}, "out_of_range"),
         ({"valueQuantity": qty(-1, "/min")}, "out_of_range"),
         ({"valueQuantity": qty(10**400, "/min")}, "out_of_range"),
+        ({"valueQuantity": qty(Decimal("NaN"), "/min")}, "out_of_range"),
+        ({"valueQuantity": qty(Decimal("Infinity"), "/min")}, "out_of_range"),
+        ({"valueQuantity": qty(Decimal("21.99999999999999999"), "/min")}, "too_many_digits"),  # 22.0 as a float
+        ({"valueQuantity": qty(Decimal("1e-999999999"), "/min")}, "too_many_digits"),  # must not hang
     ],
 )
 def test_unusable_observation_is_reported_not_scored(change, reason):
@@ -290,6 +310,11 @@ def test_weight_and_height_of_two_different_people_in_one_record_are_not_combine
 
 def test_reading_observed_and_issued_exactly_at_as_of_is_used():
     assert missing(qsofa(vital("resp_rate", 18, 0, issued=AS_OF.isoformat()), *rest())) == {}
+
+
+def test_reading_issued_at_the_moment_it_was_observed_is_used():
+    # The same instant, written with another offset.
+    assert missing(qsofa(vital("resp_rate", 18, issued="2026-01-10T13:50:00+02:00"), *rest())) == {}
 
 
 def test_effective_instant_is_an_observation_time():
@@ -394,6 +419,18 @@ def test_unusable_reading_blocks_from_the_moment_it_is_known():
     assert out(5, "2026-01-10T12:00:00Z") == {"resp_rate": NEWER}
     assert out(5, "2026-01-10T12:00:01Z") == {}
     assert out(5, "2026-01-10T11:00:00Z") == {"resp_rate": NEWER}  # issued too early to be true
+    # Dated after as_of, but already issued by then, so it was known.
+    assert out(-5, "2026-01-10T12:00:00Z") == {"resp_rate": NEWER}
+    assert out(-5, "2026-01-10T12:00:01Z") == {}
+
+
+@pytest.mark.parametrize("minutes_ago", [5, -5])
+def test_final_reading_issued_before_it_was_observed_does_not_leave_the_older_one_in_use(minutes_ago):
+    wrong = vital("weight_kg", 90, minutes_ago, issued="2026-01-10T11:00:00Z")
+    resources = vital("height_cm", 170), vital("weight_kg", 70, 20), wrong
+    out = fhir.bmi_from_bundle(bundle(*resources), as_of=AS_OF, max_age=MAX_AGE)
+    assert missing(out) == {"weight_kg": NEWER}
+    assert [i["reason"] for i in out["issues"]] == ["issued_before_observed"]
 
 
 # The usable reading is from 11:40Z on 10 January.

@@ -79,6 +79,11 @@ because their code did not change.
 `fhir` 497 of 497 are caught. The first run missed three: two gaps in the new tests, now covered, and a redundant
 condition, now removed. The other targets were not rerun, because their code did not change.
 
+### Rerun after the checks for contradictory times and extra digits (26 December 2026)
+
+`fhir` 497 of 497 are caught. The other targets were not rerun, because their code did not change. The change to
+`evaluation/inputs.py` made at the same time is not measured, because `evaluation` is not a target.
+
 ### First run, score rules only (25 December 2026)
 
 The eight errors that 625 passing tests had missed, each now covered by a test:

@@ -129,8 +129,12 @@ The newest usable reading at `as_of` is used, if it is within `max_age` and no n
 - it has a [`focus`](https://hl7.org/fhir/R4/observation-definitions.html#Observation.focus) (`unsupported_focus`), which
   names what was measured when that is not the subject, such as a fetus in the mother's record
 - it has no `effectiveDateTime` or `effectiveInstant` with a time and time zone
+- it was `issued` before it was observed (`issued_before_observed`): one of the two times is wrong, and which one is not
+  known. There is no tolerance, so a device clock that runs a few seconds ahead of the server also causes this
 - it was observed, or `issued`, after `as_of`, so a score for a past time does not use later results
 - it has no numeric value, has a comparator such as `>`, or is outside the range the API accepts
+- its value is a `Decimal` that a float cannot hold (`too_many_digits`), because rounding could move it onto a cut-off:
+  7.0000000000000001 mmol/L of urea is above 7 and scores a CURB-65 point, but 7.0 does not
 
 Different values with the same newest time are `conflicting`,
 however small the difference, because it could cross a threshold.
@@ -149,7 +153,8 @@ The input is then missing:
 The skipped reading is in `issues`. It does not stop the score if it:
 
 - is `entered-in-error` or `cancelled`: it was withdrawn or never completed
-- was observed or `issued` after `as_of`: it was not known then
+- was `issued` after `as_of`, or has no usable `issued` and was observed after `as_of`: it was not known then. One issued by
+  `as_of` but dated later was known, so it does stop the score
 - has the same time as the reading used, since it may be the preliminary version or a copy in another unit
 - has no exact time but cannot be newer. A date without a time zone may be any moment of that day between UTC-12 and
   UTC+14, a period counts from its end, and nothing is observed after it was `issued`
@@ -181,6 +186,8 @@ refused. All others are skipped:
 
 - A blood pressure panel (85354-9) with no components, for example only a `dataAbsentReason`, is not noticed, so it does
   not stop an older pressure from being used.
+- Python's `json.loads` turns every number with a decimal point into a float, so extra digits are lost before the adapter
+  sees them. To have them checked, use `json.loads(text, parse_float=Decimal)`.
 - If `issued` is absent, the adapter cannot tell when a result became available.
 - An amended result replaces the original in most servers. Scoring a past `as_of` then finds
   the amendment `issued` too late and skips it; the original value cannot be recovered.

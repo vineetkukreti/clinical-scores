@@ -155,10 +155,14 @@ def _parse_time(value: Any, reason: str) -> datetime:
 
 def _observed_at(obs: dict, as_of: datetime) -> datetime:
     observed = _parse_time(obs.get("effectiveDateTime") or obs.get("effectiveInstant"), "no_exact_observation_time")
+    issued = observed if obs.get("issued") is None else _parse_time(obs["issued"], "invalid_issued_time")
+    # One of the two times is wrong, and which one is not known, so neither can show freshness.
+    if issued < observed:
+        raise _Unusable("issued_before_observed")
     if observed > as_of:
         raise _Unusable("observed_after_as_of")
     # A lab drawn before as_of but released after it was not known at as_of.
-    if obs.get("issued") is not None and _parse_time(obs["issued"], "invalid_issued_time") > as_of:
+    if issued > as_of:
         raise _Unusable("issued_after_as_of")
     return observed
 
@@ -209,6 +213,10 @@ def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
         value = float(exact(given) * factors[unit]) if math.isfinite(given) else given
     except OverflowError:
         raise _Unusable("out_of_range") from None
+    # Scores use floats. A Decimal that a float cannot hold could be rounded onto a cut-off:
+    # 7.0000000000000001 mmol/L of urea is above 7, but as a float it is 7.
+    if isinstance(raw, Decimal) and math.isfinite(given) and Decimal(str(given)) != raw:
+        raise _Unusable("too_many_digits")
     # The range comparison is also False for NaN and infinity.
     if not spec.low <= value <= spec.high or (spec.positive and value == 0):
         raise _Unusable("out_of_range")
@@ -331,8 +339,9 @@ class _Chart:
             issued = _parse_time(obs.get("issued"), "")
         except _Unusable:
             issued = None
-        # Not known at as_of, so it must not affect a score for that time.
-        if earliest > self.as_of or (issued is not None and issued > self.as_of):
+        # Not known at as_of, so it must not affect a score for that time. If it was issued by then
+        # it was known, even if its observation time is wrongly in the future.
+        if (earliest if issued is None else issued) > self.as_of:
             return
         # A result cannot be issued before it was observed, which limits an inexact time.
         if issued is not None:
