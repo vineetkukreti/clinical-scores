@@ -84,6 +84,11 @@ condition, now removed. The other targets were not rerun, because their code did
 `fhir` 497 of 497 are caught. The other targets were not rerun, because their code did not change. The change to
 `evaluation/inputs.py` made at the same time is not measured, because `evaluation` is not a target.
 
+### Rerun after the check for contradictory readings at the same time (27 December 2026)
+
+`fhir` 555 of 555 are caught. The first run missed one: a redundant choice between equal values, now removed. The other
+targets were not rerun, because their code did not change.
+
 ### First run, score rules only (25 December 2026)
 
 The eight errors that 625 passing tests had missed, each now covered by a test:

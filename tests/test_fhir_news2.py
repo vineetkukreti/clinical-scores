@@ -270,6 +270,45 @@ def test_newer_unusable_finding_is_not_hidden_either(name, readings):
     assert missing(news2(**{name: readings})) == {name: "newer_reading_unusable"}
 
 
+# At the same time as the normal reading in chart().
+@pytest.mark.parametrize(
+    "skipped, expected",
+    [
+        ({"value": 80, "comparator": "<"}, {"spo2": "conflicting"}),
+        ({"value": 95, "comparator": ">"}, {}),
+    ],
+)
+def test_limit_reported_beside_a_normal_saturation(skipped, expected):
+    limit = measured("spo2", 0, valueQuantity={**skipped, "system": fhir.UCUM, "code": "%"})
+    assert missing(news2(limit)) == expected
+
+
+def test_blood_gas_saturation_does_not_conflict_with_pulse_oximetry():
+    out = news2(obs("2708-6", 90, "%"))  # no vital-signs category
+    assert missing(out) == {} and reasons(out) == ["not_pulse_oximetry"]
+
+
+@pytest.mark.parametrize(
+    "skipped, expected",
+    [
+        (acvpu(VOICE, status="unknown"), {"consciousness": "conflicting"}),
+        (acvpu(ALERT, VOICE), {"consciousness": "conflicting"}),
+        (acvpu(ALERT, status="unknown"), {}),
+        (acvpu("419284004"), {}),  # not an ACVPU answer, so it cannot be compared
+        (acvpu(VOICE, dataAbsentReason={"text": "error"}), {}),
+        (acvpu(VOICE, status="preliminary"), {}),
+        (oxygen(OXYGEN, status="unknown"), {"on_oxygen": "conflicting"}),
+        (oxygen(AIR, OXYGEN), {"on_oxygen": "conflicting"}),
+        (oxygen(OXYGEN, valueBoolean=True), {"on_oxygen": "conflicting"}),
+        (oxygen(AIR, status="unknown"), {}),
+        (oxygen(OXYGEN, dataAbsentReason={"text": "error"}), {}),
+    ],
+)
+def test_skipped_finding_at_the_same_time_conflicts_only_if_it_states_something_else(skipped, expected):
+    out = news2(skipped)
+    assert missing(out) == expected and len(out["issues"]) == 1
+
+
 # --- age ------------------------------------------------------------------------
 
 

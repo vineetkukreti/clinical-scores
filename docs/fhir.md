@@ -139,6 +139,26 @@ The newest usable reading at `as_of` is used, if it is within `max_age` and no n
 Different values with the same newest time are `conflicting`,
 however small the difference, because it could cross a threshold.
 
+Times are compared to the microsecond. A finer one, such as the seven digits .NET writes, is rounded up, so a result from
+just after `as_of` never counts as known. `observed_at` shows the rounded time. A reading can therefore pass `max_age`
+while being less than a microsecond too old.
+
+### When a skipped reading has the same time
+
+It is also `conflicting` if a skipped reading with exactly the same time states something that cannot be true if the
+usable one is. A respiratory rate of `>30` contradicts 20, but `>15` does not. Numbers are compared in the score's unit,
+and a number that is out of range or has too many digits always contradicts. For consciousness and oxygen the
+SNOMED CT codes are compared, even if the oxygen code also has a value.
+
+These skipped readings are only listed in `issues`:
+
+- `registered` and `preliminary` ones, because the final result replaces them
+- those with a `focus`, or a period instead of a moment, because they can rightly differ
+- those with nothing to compare: no value, an unsupported unit or code, codes for two analytes, or a `2708-6` that may
+  be a blood gas result. **A real contradiction in an unsupported unit is therefore not noticed**
+
+Like the rule below, this is a cautious design choice, not a published rule.
+
 ### When a newer reading was skipped
 
 An older reading is not used in place of a newer one that was skipped, because the patient may have changed. If SpO2 was
@@ -155,7 +175,7 @@ The skipped reading is in `issues`. It does not stop the score if it:
 - is `entered-in-error` or `cancelled`: it was withdrawn or never completed
 - was `issued` after `as_of`, or has no usable `issued` and was observed after `as_of`: it was not known then. One issued by
   `as_of` but dated later was known, so it does stop the score
-- has the same time as the reading used, since it may be the preliminary version or a copy in another unit
+- has the same time as the reading used and does not contradict it (see above)
 - has no exact time but cannot be newer. A date without a time zone may be any moment of that day between UTC-12 and
   UTC+14, a period counts from its end, and nothing is observed after it was `issued`
 

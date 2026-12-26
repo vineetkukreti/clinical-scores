@@ -11,6 +11,7 @@ Mapping, unit conversions, exclusion rules and sources: docs/fhir.md.
 from __future__ import annotations
 
 import math
+import operator
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -31,6 +32,8 @@ BP_PANEL = "85354-9"
 USABLE_STATUSES = frozenset({"final", "amended", "corrected"})
 # Taken back, or never completed: such a record says nothing about the patient.
 WITHDRAWN_STATUSES = frozenset({"entered-in-error", "cancelled"})
+# Not yet verified: a final result for the same time replaces it.
+INTERIM_STATUSES = frozenset({"registered", "preliminary"})
 # Not "history" (contains superseded versions) or request/response bundles.
 BUNDLE_TYPES = frozenset({"searchset", "collection", "document"})
 # FHIR servers use both "previous" and "prev" for the page before this one.
@@ -112,6 +115,10 @@ _ACVPU_ANSWERS = {
 # The code itself is the finding; these Observations have no value.
 _ON_OXYGEN = {"722742002": False, "371825009": True}
 _CODED_INPUTS = ("consciousness", "on_oxygen")
+# What a value must satisfy to agree with a skipped quantity, by Quantity.comparator.
+_AGREES = {None: operator.eq, "<": operator.lt, "<=": operator.le, ">=": operator.ge, ">": operator.gt}
+# datetime holds microseconds, and fromisoformat drops any digits after them.
+_BELOW_MICROSECOND = re.compile(r"[.,]\d{6}(\d+)")
 _EARLIEST, _LATEST = (limit.replace(tzinfo=timezone.utc) for limit in (datetime.min, datetime.max))
 
 
@@ -143,10 +150,17 @@ def _aware(value: Any) -> bool:
 
 
 def _parse_time(value: Any, reason: str) -> datetime:
-    """Parse a FHIR dateTime/instant. Date-only values cannot be checked for freshness."""
+    """Parse a FHIR dateTime/instant. Date-only values cannot be checked for freshness.
+
+    A finer time than a microsecond is rounded up. Rounded down, a result from just after as_of
+    would count as known at as_of.
+    """
     try:
         parsed = datetime.fromisoformat(value)
-    except (TypeError, ValueError):
+        dropped = _BELOW_MICROSECOND.search(value)
+        if dropped and int(dropped[1]) > 0:
+            parsed += timedelta(microseconds=1)
+    except (TypeError, ValueError, OverflowError):
         raise _Unusable(reason) from None
     if not _aware(parsed):
         raise _Unusable(reason)
@@ -188,8 +202,8 @@ def _possible_times(obs: dict) -> tuple[datetime, datetime]:
         return _EARLIEST, _LATEST
 
 
-def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
-    """Return the value in the score's unit, plus the original value and unit."""
+def _stated_quantity(name: str, codes: set[str], element: dict) -> tuple[str, dict]:
+    """Return the LOINC code and the Quantity of an element that gives this input a value."""
     spec = _INPUTS[name]
     if len(codes) != 1 and not (spec.synonyms and codes <= spec.codes.keys()):
         raise _Unusable("ambiguous_code")
@@ -199,13 +213,15 @@ def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
     quantity = element.get("valueQuantity")
     if element.get("dataAbsentReason") is not None or not isinstance(quantity, dict):
         raise _Unusable("no_value")
-    if quantity.get("comparator") is not None:
-        raise _Unusable("inexact_value")
+    return code, quantity
+
+
+def _convert(factors: Mapping[str, int | Fraction], quantity: dict) -> tuple[float, float]:
+    """Return the number as given and in the score's unit, ignoring any comparator."""
     raw = quantity.get("value")
     if isinstance(raw, bool) or not isinstance(raw, (Real, Decimal)):
         raise _Unusable("no_value")
     unit = quantity.get("code")
-    factors = spec.codes[code]
     if quantity.get("system") != UCUM or not isinstance(unit, str) or unit not in factors:
         raise _Unusable("unsupported_unit")
     try:
@@ -217,12 +233,22 @@ def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
     # 7.0000000000000001 mmol/L of urea is above 7, but as a float it is 7.
     if isinstance(raw, Decimal) and math.isfinite(given) and Decimal(str(given)) != raw:
         raise _Unusable("too_many_digits")
+    return given, value
+
+
+def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
+    """Return the value in the score's unit, plus the original value and unit."""
+    spec = _INPUTS[name]
+    code, quantity = _stated_quantity(name, codes, element)
+    if quantity.get("comparator") is not None:
+        raise _Unusable("inexact_value")
+    given, value = _convert(spec.codes[code], quantity)
     # The range comparison is also False for NaN and infinity.
     if not spec.low <= value <= spec.high or (spec.positive and value == 0):
         raise _Unusable("out_of_range")
     if spec.integer and not value.is_integer():
         raise _Unusable("out_of_range")
-    return value, {"value": given, "unit": unit, "loinc": code}
+    return value, {"value": given, "unit": quantity["code"], "loinc": code}
 
 
 def _categories(obs: dict) -> set[str]:
@@ -251,6 +277,31 @@ def _finding(name: str, codes: set[str], obs: dict) -> tuple[str | bool, dict]:
     return answers[code], {"system": SNOMED, "code": code}
 
 
+def _contradicts(name: str, codes: set[str], element: dict, value: Any) -> bool:
+    """Whether a skipped element states something that cannot be true if `value` is.
+
+    False if it states nothing that can be compared, e.g. it has no value or an unknown unit.
+    """
+    if name in _CODED_INPUTS:
+        if element.get("dataAbsentReason") is not None:
+            return False
+        if name == "on_oxygen":
+            return any(_ON_OXYGEN[code] != value for code in codes)
+        stated = _codes(element.get("valueCodeableConcept"), SNOMED) & _ACVPU_ANSWERS.keys()
+        return any(_ACVPU_ANSWERS[code] != value for code in stated)
+    try:
+        code, quantity = _stated_quantity(name, codes, element)
+        _, stated_value = _convert(_INPUTS[name].codes[code], quantity)
+    except _Unusable as exc:
+        # These two are numbers that no usable reading can equal.
+        return str(exc) in ("out_of_range", "too_many_digits")
+    comparator = quantity.get("comparator")
+    if math.isnan(stated_value) or not (comparator is None or isinstance(comparator, str)):
+        return False
+    agrees = _AGREES.get(comparator)
+    return agrees is not None and not agrees(value, stated_value)
+
+
 def _measurements(obs: dict) -> list[tuple[str, set[str], dict]]:
     """List (input name, matching codes, element holding the value) in an Observation."""
     codes = _codes(obs.get("code"), LOINC)
@@ -270,6 +321,16 @@ def _measurements(obs: dict) -> list[tuple[str, set[str], dict]]:
     return found
 
 
+@dataclass(frozen=True)
+class _Skipped:
+    """A reading that was skipped, but not withdrawn, and was known at as_of."""
+
+    earliest: datetime  # when it can have been made
+    latest: datetime
+    codes: set[str]
+    element: Optional[dict]  # None if its value must not be compared with a usable reading
+
+
 class _Chart:
     """One patient's usable measurements at `as_of`."""
 
@@ -285,8 +346,7 @@ class _Chart:
         self.as_of = as_of
         self.readings: dict[str, list[dict]] = {name: [] for name in (*_INPUTS, *_CODED_INPUTS)}
         self.issues: list[dict] = []
-        # When each reading that was skipped, but not withdrawn, can have been made.
-        self._skipped: dict[str, list[tuple[datetime, datetime]]] = {name: [] for name in self.readings}
+        self._skipped: dict[str, list[_Skipped]] = {name: [] for name in self.readings}
         self._subjects: set[str] = set()
         self._patients: list[tuple[Any, dict]] = []
 
@@ -323,13 +383,13 @@ class _Chart:
                 read = _finding if name in _CODED_INPUTS else _quantity
                 value, original = read(name, codes, element)
             except _Unusable as exc:
-                self._skip(name, obs, source, str(exc))
+                self._skip(name, codes, element, obs, source, str(exc))
             else:
                 self.readings[name].append(
                     {"value": value, "observed_at": observed, "source": source, "original": original}
                 )
 
-    def _skip(self, name: str, obs: dict, source: str, reason: str) -> None:
+    def _skip(self, name: str, codes: set[str], element: dict, obs: dict, source: str, reason: str) -> None:
         earliest, latest = _possible_times(obs)
         observed_at = earliest.isoformat() if earliest == latest else None
         self.issues.append({"input": name, "source": source, "reason": reason, "observed_at": observed_at})
@@ -346,7 +406,10 @@ class _Chart:
         # A result cannot be issued before it was observed, which limits an inexact time.
         if issued is not None:
             latest = min(latest, issued)
-        self._skipped[name].append((earliest, latest))
+        # These may rightly differ from a reading at the same time: an interim result from the final
+        # one, something other than the patient (focus), and a value for a whole period.
+        comparable = not (obs.get("status") in INTERIM_STATUSES or obs.get("focus") or obs.get("effectivePeriod"))
+        self._skipped[name].append(_Skipped(earliest, latest, codes, element if comparable else None))
 
     def _check_one_patient(self) -> None:
         # Messages omit the references: they can identify a patient.
@@ -376,11 +439,22 @@ class _Chart:
             return "stale"
         tied = [r for r in readings if r["observed_at"] == newest]
         # Exact: nearly equal values can fall on opposite sides of a score threshold.
-        if len({r["value"] for r in tied}) > 1:
+        values = {r["value"] for r in tied}
+        if len(values) > 1:
             return "conflicting"
-        if any(earliest > newest for earliest, _ in self._skipped[name]):
+        (value,) = values
+        skipped = self._skipped[name]
+        # Skipping ">30" does not make a "20" from the same moment right.
+        if any(
+            s.element is not None
+            and s.earliest == newest >= s.latest
+            and _contradicts(name, s.codes, s.element, value)
+            for s in skipped
+        ):
+            return "conflicting"
+        if any(s.earliest > newest for s in skipped):
             return "newer_reading_unusable"
-        if any(latest > newest for _, latest in self._skipped[name]):
+        if any(s.latest > newest for s in skipped):
             return "skipped_reading_time_unknown"
         return tied[0]
 

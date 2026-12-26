@@ -72,16 +72,19 @@ def missing(out):
     return {m["input"]: m["reason"] for m in out["missing"]}
 
 
-def curb(urea, *, born="1950-01-10", confusion=fhir.Reading(False, AS_OF, "clinician entry")):
+def curb_resources(urea, *, born="1950-01-10"):
     panel = obs("85354-9", 0, "")
     del panel["valueQuantity"]
     panel["component"] = [
         {"code": coded("8480-6"), "valueQuantity": qty(120, "mm[Hg]")},
         {"code": coded("8462-4"), "valueQuantity": qty(80, "mm[Hg]")},
     ]
-    return fhir.curb65_from_bundle(
-        bundle(patient(born), panel, vital("resp_rate", 18), urea), as_of=AS_OF, max_age=MAX_AGE, confusion=confusion
-    )
+    return [patient(born), panel, vital("resp_rate", 18), urea]
+
+
+def curb(urea, *, born="1950-01-10", confusion=fhir.Reading(False, AS_OF, "clinician entry")):
+    resources = curb_resources(urea, born=born)
+    return fhir.curb65_from_bundle(bundle(*resources), as_of=AS_OF, max_age=MAX_AGE, confusion=confusion)
 
 
 # --- complete scores ---------------------------------------------------------
@@ -312,6 +315,32 @@ def test_reading_observed_and_issued_exactly_at_as_of_is_used():
     assert missing(qsofa(vital("resp_rate", 18, 0, issued=AS_OF.isoformat()), *rest())) == {}
 
 
+@pytest.mark.parametrize("field", ["effectiveDateTime", "issued"])
+@pytest.mark.parametrize(
+    "time, known",
+    [
+        ("12:00:00.000000", True),
+        ("12:00:00.0000000", True),  # .NET writes seven digits
+        ("11:59:59.9999999", True),
+        ("12:00:00.0000001", False),
+        ("12:00:00.000000000900", False),
+    ],
+)
+def test_time_finer_than_a_microsecond_is_not_rounded_down_to_as_of(field, time, known):
+    out = qsofa(vital("resp_rate", 24, **{field: f"2026-01-10T{time}Z"}), *rest())
+    assert missing(out) == ({} if known else {"resp_rate": "unusable"})
+
+
+def test_time_finer_than_a_microsecond_is_reported_rounded_up():
+    out = qsofa(vital("resp_rate", 18, effectiveDateTime="2026-01-10T11:50:00.1234561Z"), *rest())
+    assert out["inputs"]["resp_rate"]["observed_at"] == "2026-01-10T11:50:00.123457+00:00"
+
+
+def test_time_that_rounds_up_past_the_last_representable_one_is_skipped():
+    late = vital("resp_rate", 24, effectiveDateTime="9999-12-31T23:59:59.9999999Z")
+    assert missing(qsofa(late, *rest())) == {"resp_rate": "unusable"}
+
+
 def test_reading_issued_at_the_moment_it_was_observed_is_used():
     # The same instant, written with another offset.
     assert missing(qsofa(vital("resp_rate", 18, issued="2026-01-10T13:50:00+02:00"), *rest())) == {}
@@ -403,9 +432,8 @@ def test_older_reading_does_not_replace_a_newer_unusable_one(change):
 
 
 @pytest.mark.parametrize("change", UNUSABLE)
-@pytest.mark.parametrize("minutes_ago", [20, 21, -1])
-def test_unusable_reading_that_is_not_newer_or_not_yet_known_is_only_listed(change, minutes_ago):
-    # At the same time it may be the preliminary version, or a copy in another unit.
+@pytest.mark.parametrize("minutes_ago", [21, -1])
+def test_unusable_reading_that_is_older_or_not_yet_known_is_only_listed(change, minutes_ago):
     out = qsofa(vital("resp_rate", 18, 20), vital("resp_rate", 30, minutes_ago, **change), *rest())
     assert missing(out) == {} and len(out["issues"]) == 1
 
@@ -530,6 +558,76 @@ def test_different_values_at_the_same_time_conflict():
     assert missing(qsofa(*pair, *rest())) == {"resp_rate": "conflicting"}
     same = qsofa(pair[0] | {"id": "first"}, pair[0] | {"id": "second"}, *rest())
     assert missing(same) == {} and same["inputs"]["resp_rate"]["source"] == "Observation/first"
+
+
+# Each is at the same time as a usable rate of 18.
+@pytest.mark.parametrize(
+    "change, conflict",
+    [
+        ({"valueQuantity": {**qty(30, "/min"), "comparator": ">"}}, True),
+        ({"valueQuantity": {**qty(18, "/min"), "comparator": ">"}}, True),
+        ({"valueQuantity": {**qty(18, "/min"), "comparator": "<"}}, True),
+        ({"valueQuantity": {**qty(18.1, "/min"), "comparator": ">="}}, True),
+        ({"valueQuantity": {**qty(17.9, "/min"), "comparator": "<="}}, True),
+        ({"valueQuantity": {**qty(17.9, "/min"), "comparator": ">"}}, False),
+        ({"valueQuantity": {**qty(18.1, "/min"), "comparator": "<"}}, False),
+        ({"valueQuantity": {**qty(18, "/min"), "comparator": ">="}}, False),
+        ({"valueQuantity": {**qty(18, "/min"), "comparator": "<="}}, False),
+        ({"valueQuantity": {**qty(30, "/min"), "comparator": "about"}}, False),  # not a FHIR R4 code
+        ({"valueQuantity": {**qty(30, "/min"), "comparator": ["<"]}}, False),
+        ({"valueQuantity": qty(300, "/min")}, True),
+        ({"valueQuantity": qty(Decimal("1e400"), "/min")}, True),
+        ({"valueQuantity": qty(Decimal("18.00000000000000001"), "/min")}, True),
+        ({"status": "unknown"}, True),
+        ({"subject": None}, True),
+        ({"modifierExtension": [{"url": "http://example.org/unknown"}]}, True),
+        ({"issued": "yesterday"}, True),
+        ({"issued": "2026-01-10T11:00:00Z"}, True),  # before it was observed
+        ({"status": "unknown", "valueQuantity": qty(18, "/min")}, False),
+        # An interim result is replaced by the final one, and a focus is not the patient.
+        ({"status": "preliminary"}, False),
+        ({"status": "registered"}, False),
+        ({"focus": [{"reference": "Device/1"}]}, False),
+        # Nothing that can be compared.
+        ({"valueQuantity": qty(30, "/s")}, False),
+        ({"valueQuantity": None}, False),
+        ({"valueQuantity": qty(float("nan"), "/min")}, False),
+        ({"dataAbsentReason": {"text": "error"}}, False),
+    ],
+)
+def test_skipped_reading_at_the_same_time_conflicts_only_if_it_states_something_else(change, conflict):
+    pair = [vital("resp_rate", 18), vital("resp_rate", 30) | change]
+    for order in (pair, pair[::-1]):
+        out = qsofa(*order, *rest())
+        assert missing(out) == ({"resp_rate": "conflicting"} if conflict else {})
+        assert len(out["issues"]) == 1
+
+
+def test_skipped_copy_in_another_unit_is_compared_after_conversion():
+    def out(mg_dl, comparator):
+        copy = obs("3094-0", mg_dl, "mg/dL")
+        copy["valueQuantity"]["comparator"] = comparator
+        bundled = bundle(*curb_resources(obs("22664-7", 10, "mmol/L")), copy)
+        confusion = fhir.Reading(False, AS_OF, "clinician entry")
+        return missing(fhir.curb65_from_bundle(bundled, as_of=AS_OF, max_age=MAX_AGE, confusion=confusion))
+
+    assert out(28.014, ">=") == {}  # exactly 10 mmol/L
+    assert out(28.014, ">") == {"urea_mmol_l": "conflicting"}
+
+
+def test_skipped_part_of_a_panel_conflicts_with_a_pressure_from_the_same_time():
+    panel = obs("85354-9", 0, "")
+    del panel["valueQuantity"]
+    panel["component"] = [{"code": coded("8480-6"), "valueQuantity": {**qty(90, "mm[Hg]"), "comparator": "<"}}]
+    out = qsofa(vital("resp_rate", 18), vital("gcs", 15), vital("sbp", 120), panel)
+    assert missing(out) == {"sbp": "conflicting"}
+
+
+def test_skipped_date_is_not_taken_for_the_same_moment():
+    # 11 January begins at 10:00Z on the 10th at UTC+14, the moment of the usable reading.
+    used, dated = vital("resp_rate", 18, 120), vital("resp_rate", 30, effectiveDateTime="2026-01-11")
+    out = qsofa(used, dated, *rest(), max_age=dict.fromkeys(MAX_AGE, 3 * HOUR))
+    assert missing(out) == {"resp_rate": UNKNOWN}
 
 
 def test_tiny_difference_across_a_threshold_conflicts_in_any_order():
