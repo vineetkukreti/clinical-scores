@@ -14,7 +14,7 @@ import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 from numbers import Real
@@ -29,6 +29,8 @@ UCUM = "http://unitsofmeasure.org"
 OBSERVATION_CATEGORY = "http://terminology.hl7.org/CodeSystem/observation-category"
 BP_PANEL = "85354-9"
 USABLE_STATUSES = frozenset({"final", "amended", "corrected"})
+# Taken back, or never completed: such a record says nothing about the patient.
+WITHDRAWN_STATUSES = frozenset({"entered-in-error", "cancelled"})
 # Not "history" (contains superseded versions) or request/response bundles.
 BUNDLE_TYPES = frozenset({"searchset", "collection", "document"})
 # FHIR servers use both "previous" and "prev" for the page before this one.
@@ -110,6 +112,7 @@ _ACVPU_ANSWERS = {
 # The code itself is the finding; these Observations have no value.
 _ON_OXYGEN = {"722742002": False, "371825009": True}
 _CODED_INPUTS = ("consciousness", "on_oxygen")
+_EARLIEST, _LATEST = (limit.replace(tzinfo=timezone.utc) for limit in (datetime.min, datetime.max))
 
 
 class _Unusable(Exception):
@@ -158,6 +161,27 @@ def _observed_at(obs: dict, as_of: datetime) -> datetime:
     if obs.get("issued") is not None and _parse_time(obs["issued"], "invalid_issued_time") > as_of:
         raise _Unusable("issued_after_as_of")
     return observed
+
+
+def _possible_times(obs: dict) -> tuple[datetime, datetime]:
+    """Return the earliest and latest moment at which a skipped observation can have been made.
+
+    They are equal if its time is exact. A period counts from its end, when its result is complete.
+    """
+    period = obs.get("effectivePeriod")
+    end = period.get("end") if isinstance(period, dict) else None
+    given = obs.get("effectiveDateTime") or obs.get("effectiveInstant") or end
+    try:
+        exact_time = _parse_time(given, "")
+        return exact_time, exact_time
+    except _Unusable:
+        pass
+    try:
+        # A date without a time zone: local time is between UTC-12 and UTC+14.
+        midnight = datetime.combine(date.fromisoformat(given[:10]), time(), timezone.utc)
+        return midnight - timedelta(hours=14), midnight + timedelta(hours=36)
+    except (TypeError, ValueError, OverflowError):
+        return _EARLIEST, _LATEST
 
 
 def _quantity(name: str, codes: set[str], element: dict) -> tuple[float, dict]:
@@ -253,6 +277,8 @@ class _Chart:
         self.as_of = as_of
         self.readings: dict[str, list[dict]] = {name: [] for name in (*_INPUTS, *_CODED_INPUTS)}
         self.issues: list[dict] = []
+        # When each reading that was skipped, but not withdrawn, can have been made.
+        self._skipped: dict[str, list[tuple[datetime, datetime]]] = {name: [] for name in self.readings}
         self._subjects: set[str] = set()
         self._patients: list[tuple[Any, dict]] = []
 
@@ -289,11 +315,29 @@ class _Chart:
                 read = _finding if name in _CODED_INPUTS else _quantity
                 value, original = read(name, codes, element)
             except _Unusable as exc:
-                self.issues.append({"input": name, "source": source, "reason": str(exc)})
+                self._skip(name, obs, source, str(exc))
             else:
                 self.readings[name].append(
                     {"value": value, "observed_at": observed, "source": source, "original": original}
                 )
+
+    def _skip(self, name: str, obs: dict, source: str, reason: str) -> None:
+        earliest, latest = _possible_times(obs)
+        observed_at = earliest.isoformat() if earliest == latest else None
+        self.issues.append({"input": name, "source": source, "reason": reason, "observed_at": observed_at})
+        if obs.get("status") in WITHDRAWN_STATUSES:
+            return
+        try:
+            issued = _parse_time(obs.get("issued"), "")
+        except _Unusable:
+            issued = None
+        # Not known at as_of, so it must not affect a score for that time.
+        if earliest > self.as_of or (issued is not None and issued > self.as_of):
+            return
+        # A result cannot be issued before it was observed, which limits an inexact time.
+        if issued is not None:
+            latest = min(latest, issued)
+        self._skipped[name].append((earliest, latest))
 
     def _check_one_patient(self) -> None:
         # Messages omit the references: they can identify a patient.
@@ -310,7 +354,11 @@ class _Chart:
                 raise ValueError("Observation subject does not match the Patient in the Bundle")
 
     def latest(self, name: str, max_age: timedelta) -> dict | str:
-        """Return the newest usable reading, or the reason there is none."""
+        """Return the newest usable reading, or the reason there is none.
+
+        It is not returned if a skipped reading is, or may be, newer: the patient may have
+        changed since. "<80%" five minutes ago must not become the 97% of an hour ago.
+        """
         readings = self.readings[name]
         if not readings:
             return "unusable" if any(i["input"] == name for i in self.issues) else "not_found"
@@ -321,6 +369,10 @@ class _Chart:
         # Exact: nearly equal values can fall on opposite sides of a score threshold.
         if len({r["value"] for r in tied}) > 1:
             return "conflicting"
+        if any(earliest > newest for earliest, _ in self._skipped[name]):
+            return "newer_reading_unusable"
+        if any(latest > newest for _, latest in self._skipped[name]):
+            return "skipped_reading_time_unknown"
         return tied[0]
 
     def age(self) -> dict | str:

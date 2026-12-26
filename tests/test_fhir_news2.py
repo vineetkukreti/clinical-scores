@@ -239,6 +239,37 @@ def test_qsofa_still_accepts_fractional_readings():
     assert qsofa(vital("resp_rate", 22.5), vital("sbp", 120), vital("gcs", 15))["result"]["score"] == 1
 
 
+# --- a newer reading that cannot be used ------------------------------------------
+
+
+# 80% scores 3 on either scale. The 97% from an hour ago would score 0 and look reassuring.
+@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"valueQuantity": {"value": 80, "comparator": "<", "system": fhir.UCUM, "code": "%"}},
+        {"status": "preliminary"},
+        {"valueQuantity": {"value": 80, "unit": "%"}},
+    ],
+)
+def test_low_saturation_that_cannot_be_used_is_not_hidden_by_an_older_normal_one(change, scale):
+    older = measured("spo2", 97, 60)
+    assert news2(spo2=[older, measured("spo2", 80, 5)], scale=scale)["result"]["points"]["spo2"] == 3
+    out = news2(spo2=[older, measured("spo2", 80, 5, **change)], scale=scale)
+    assert missing(out) == {"spo2": "newer_reading_unusable"}
+
+
+@pytest.mark.parametrize(
+    "name, readings",
+    [
+        ("consciousness", [acvpu(ALERT, minutes_ago=20), acvpu("419284004", minutes_ago=5)]),
+        ("on_oxygen", [oxygen(AIR, minutes_ago=20), oxygen(OXYGEN, minutes_ago=5, status="preliminary")]),
+    ],
+)
+def test_newer_unusable_finding_is_not_hidden_either(name, readings):
+    assert missing(news2(**{name: readings})) == {name: "newer_reading_unusable"}
+
+
 # --- age ------------------------------------------------------------------------
 
 

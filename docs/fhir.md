@@ -24,9 +24,10 @@ out = qsofa_from_bundle(
 | `as_of` | the time the score applies to |
 | `inputs` | each value used, with `observed_at`, `source` and the original value, unit and code |
 | `missing` | each input that stopped the score, with a reason |
-| `issues` | each observation that was skipped, with a reason, even if the score is complete |
+| `issues` | each observation that was skipped, with a reason and its `observed_at` (`None` if not exact), even if the score is complete |
 
-`missing` reasons are `not_found`, `stale`, `unusable` and `conflicting`, plus `between_chart_bands` and
+`missing` reasons are `not_found`, `stale`, `unusable`, `conflicting`, `newer_reading_unusable` and
+`skipped_reading_time_unknown` (see [below](#when-a-newer-reading-was-skipped)), plus `between_chart_bands` and
 `under_16` for NEWS2 and `sbp_not_above_dbp` for CURB-65. No partial
 score is given, even when the available inputs would already be enough for a positive one.
 
@@ -109,8 +110,8 @@ both on one Observation is accepted. But 2708-6 alone can also be a blood gas re
 Fahrenheit is not accepted for the same reason: 101 °F is 38.33 °C, and the chart has no rounding rule.
 
 **Blood pressure.** If the systolic chosen for CURB-65 is not above the diastolic, both get `sbp_not_above_dbp`. An
-older pair is not used instead. The two can come from different times, for example when the newest panel has only one
-usable value, so this reason does not always mean a typing error.
+older pair is not used instead. The two can come from different times, for example when the newest panel contains only
+one of them, so this reason does not always mean a typing error.
 
 **Age.** NEWS2 is not for people under 16. If `Patient.birthDate` shows this, or is present but unusable, there
 is no score. Without a birth date the caller must check. Pregnancy is never checked.
@@ -120,7 +121,7 @@ may come from different times. Compare `observed_at` in `inputs` if that matters
 
 ## Which observations are used
 
-The newest usable reading at `as_of` is used, if it is within `max_age`. An observation is skipped if:
+The newest usable reading at `as_of` is used, if it is within `max_age` and no newer one was skipped. An observation is skipped if:
 
 - its status is not `final`, `amended` or `corrected`
 - it has no `subject`, an unknown `modifierExtension`, or codes for two different analytes
@@ -131,9 +132,32 @@ The newest usable reading at `as_of` is used, if it is within `max_age`. An obse
 - it was observed, or `issued`, after `as_of`, so a score for a past time does not use later results
 - it has no numeric value, has a comparator such as `>`, or is outside the range the API accepts
 
-If the newest reading is skipped, an older one that is still within `max_age` is used and
-the skipped one is listed in `issues`. Different values with the same newest time are `conflicting`,
+Different values with the same newest time are `conflicting`,
 however small the difference, because it could cross a threshold.
+
+### When a newer reading was skipped
+
+An older reading is not used in place of a newer one that was skipped, because the patient may have changed. If SpO2 was
+97% an hour ago and `<80%` five minutes ago, the 97% would score 0 on NEWS2 and hide a value that scores 3.
+The input is then missing:
+
+| Reason | Meaning |
+|--------|---------|
+| `newer_reading_unusable` | a skipped reading is newer than the newest usable one |
+| `skipped_reading_time_unknown` | a skipped reading has no exact time and may be newer |
+
+The skipped reading is in `issues`. It does not stop the score if it:
+
+- is `entered-in-error` or `cancelled`: it was withdrawn or never completed
+- was observed or `issued` after `as_of`: it was not known then
+- has the same time as the reading used, since it may be the preliminary version or a copy in another unit
+- has no exact time but cannot be newer. A date without a time zone may be any moment of that day between UTC-12 and
+  UTC+14, a period counts from its end, and nothing is observed after it was `issued`
+
+This applies whatever the reason for skipping, so a pending (`registered`) result also stops the score. `stale` and
+`conflicting` are reported first if they apply too. This is a cautious design choice, not a published rule.
+
+### Bundles that are refused
 
 `ValueError` is raised for a bundle that mixes patients, has a `next` or `previous` page, or is not a
 `searchset`, `collection` or `document`. Merge all pages and drop those links first.
@@ -155,6 +179,8 @@ refused. All others are skipped:
 
 ## Limits
 
+- A blood pressure panel (85354-9) with no components, for example only a `dataAbsentReason`, is not noticed, so it does
+  not stop an older pressure from being used.
 - If `issued` is absent, the adapter cannot tell when a result became available.
 - An amended result replaces the original in most servers. Scoring a past `as_of` then finds
   the amendment `issued` too late and skips it; the original value cannot be recovered.
@@ -164,7 +190,8 @@ refused. All others are skipped:
 ## Sources
 
 - FHIR R4 [Observation](https://hl7.org/fhir/R4/observation.html),
-  [vital signs](https://hl7.org/fhir/R4/observation-vitalsigns.html) and
+  [vital signs](https://hl7.org/fhir/R4/observation-vitalsigns.html),
+  [status codes](https://hl7.org/fhir/R4/valueset-observation-status.html) and
   [Glasgow example](https://hl7.org/fhir/R4/observation-example-glasgow.html)
 - NEWS2: RCP 2017, as cited in [news2.md](news2.md)
 - ACVPU and oxygen codes: HL7 UK value sets `https://fhir.hl7.org.uk/ValueSet/UKCore-ACVPU` (0.2.0, draft) and

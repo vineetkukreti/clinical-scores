@@ -74,6 +74,11 @@ code was wrong there and no test asked, which a check that only adds errors to t
 CURB-65 40 of 40, `inputs` 32 of 32, `ranges` 81 of 81 and `fhir` 461 of 461 are caught. The other targets were not rerun,
 because their code did not change.
 
+### Rerun after the check for newer skipped readings (26 December 2026)
+
+`fhir` 497 of 497 are caught. The first run missed three: two gaps in the new tests, now covered, and a redundant
+condition, now removed. The other targets were not rerun, because their code did not change.
+
 ### First run, score rules only (25 December 2026)
 
 The eight errors that 625 passing tests had missed, each now covered by a test:

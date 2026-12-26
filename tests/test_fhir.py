@@ -253,7 +253,8 @@ def test_freshness_compares_instants_across_offsets():
 def test_unusable_observation_is_reported_not_scored(change, reason):
     out = qsofa(vital("resp_rate", 18, **change), *rest())
     assert missing(out) == {"resp_rate": "unusable"}
-    assert out["issues"] == [{"input": "resp_rate", "source": "Observation/9279-1-10", "reason": reason}]
+    (issue,) = out["issues"]
+    assert (issue["input"], issue["source"], issue["reason"]) == ("resp_rate", "Observation/9279-1-10", reason)
 
 
 @pytest.mark.parametrize("gcs", [2, 16, 14.5])
@@ -341,10 +342,150 @@ def test_latest_usable_reading_wins_in_any_order():
         assert qsofa(*order, *rest())["inputs"]["resp_rate"]["value"] == 18
 
 
-def test_fallback_past_an_unusable_newer_reading_is_disclosed():
-    out = qsofa(vital("resp_rate", 24, 20), vital("resp_rate", 18, 5, status="entered-in-error"), *rest())
+@pytest.mark.parametrize("status", ["entered-in-error", "cancelled"])
+@pytest.mark.parametrize("time", [{}, {"effectiveDateTime": None}])
+def test_withdrawn_newer_reading_is_disclosed_and_the_older_one_is_used(status, time):
+    out = qsofa(vital("resp_rate", 24, 20), vital("resp_rate", 18, 5, status=status, **time), *rest())
     assert out["inputs"]["resp_rate"]["value"] == 24
     assert out["issues"][0]["source"] == "Observation/9279-1-5"
+
+
+NEWER = "newer_reading_unusable"
+UNKNOWN = "skipped_reading_time_unknown"
+UNUSABLE = [
+    {"valueQuantity": {**qty(30, "/min"), "comparator": ">"}},
+    {"valueQuantity": qty(30, "/s")},
+    {"valueQuantity": None},
+    {"valueQuantity": qty(300, "/min")},
+    {"status": "preliminary"},
+    {"status": "registered"},
+    {"status": "unknown"},
+    {"status": None},
+    {"subject": None},
+    {"focus": [{"reference": "Device/1"}]},
+    {"modifierExtension": [{"url": "http://example.org/unknown"}]},
+    {"issued": "yesterday"},
+]
+
+
+@pytest.mark.parametrize("change", UNUSABLE)
+def test_older_reading_does_not_replace_a_newer_unusable_one(change):
+    older = vital("resp_rate", 18, 20)
+    for order in ([older, vital("resp_rate", 30, 5, **change)], [vital("resp_rate", 30, 5, **change), older]):
+        out = qsofa(*order, *rest())
+        assert missing(out) == {"resp_rate": NEWER}
+        assert out["issues"][0]["observed_at"] == "2026-01-10T11:55:00+00:00"
+
+
+@pytest.mark.parametrize("change", UNUSABLE)
+@pytest.mark.parametrize("minutes_ago", [20, 21, -1])
+def test_unusable_reading_that_is_not_newer_or_not_yet_known_is_only_listed(change, minutes_ago):
+    # At the same time it may be the preliminary version, or a copy in another unit.
+    out = qsofa(vital("resp_rate", 18, 20), vital("resp_rate", 30, minutes_ago, **change), *rest())
+    assert missing(out) == {} and len(out["issues"]) == 1
+
+
+def test_unusable_reading_blocks_from_the_moment_it_is_known():
+    def out(minutes_ago, issued):
+        late = vital("resp_rate", 30, minutes_ago, status="preliminary", issued=issued)
+        return missing(qsofa(vital("resp_rate", 18, 20), late, *rest()))
+
+    assert out(0, None) == {"resp_rate": NEWER}
+    assert out(5, "2026-01-10T12:00:00Z") == {"resp_rate": NEWER}
+    assert out(5, "2026-01-10T12:00:01Z") == {}
+    assert out(5, "2026-01-10T11:00:00Z") == {"resp_rate": NEWER}  # issued too early to be true
+
+
+# The usable reading is from 11:40Z on 10 January.
+@pytest.mark.parametrize(
+    "time, reason",
+    [
+        ({}, UNKNOWN),
+        ({"effectiveDateTime": "soon"}, UNKNOWN),
+        ({"effectiveDateTime": 5}, UNKNOWN),
+        ({"effectiveDateTime": "2026"}, UNKNOWN),
+        ({"effectiveDateTime": "0001-01-01"}, UNKNOWN),  # no earlier moment can be represented
+        ({"effectiveDateTime": "2026-01-10"}, UNKNOWN),
+        ({"effectiveDateTime": "2026-01-10T11:55:00"}, UNKNOWN),
+        ({"effectiveDateTime": "2026-01-09"}, UNKNOWN),  # ends at 12:00Z on the 10th at UTC-12
+        ({"effectiveDateTime": "2026-01-08"}, None),
+        ({"effectiveDateTime": "2026-01-08T11:55:00"}, None),
+        ({"effectiveDateTime": "2026-01-11"}, UNKNOWN),  # began at 10:00Z on the 10th at UTC+14
+        ({"effectiveDateTime": "2026-01-12"}, None),  # after as_of everywhere
+        # Issued by 11:40Z means observed by then.
+        ({"issued": "2026-01-10T11:40:00Z"}, None),
+        ({"issued": "2026-01-10T11:40:01Z"}, UNKNOWN),
+        ({"effectiveDateTime": "2026-01-10", "issued": "2026-01-10T11:40:00Z"}, None),
+        ({"effectiveDateTime": "2026-01-08", "issued": "2026-01-10T11:50:00Z"}, None),
+        ({"issued": "2026-01-10T12:00:01Z"}, None),  # not known at as_of
+        ({"effectivePeriod": {"start": "2026-01-10T11:00:00Z", "end": "2026-01-10T11:55:00Z"}}, NEWER),
+        ({"effectivePeriod": {"start": "2026-01-10T11:00:00Z", "end": "2026-01-10T11:40:00Z"}}, None),
+        ({"effectivePeriod": {"start": "2026-01-10T11:00:00Z"}}, UNKNOWN),
+    ],
+)
+def test_skipped_reading_without_an_exact_time(time, reason):
+    skipped = vital("resp_rate", 30)
+    del skipped["effectiveDateTime"]
+    out = qsofa(vital("resp_rate", 18, 20), skipped | time, *rest())
+    assert missing(out) == ({"resp_rate": reason} if reason else {})
+    assert [i["reason"] for i in out["issues"]] == ["no_exact_observation_time"]
+    assert (out["issues"][0]["observed_at"] is None) is ("effectivePeriod" not in time or reason == UNKNOWN)
+
+
+@pytest.mark.parametrize(
+    "day, used_at, as_of, reason",
+    [
+        ("2026-01-09", "2026-01-10T11:59:59Z", "2026-01-10T12:30:00Z", UNKNOWN),  # ends at 12:00Z on the 10th
+        ("2026-01-09", "2026-01-10T12:00:00Z", "2026-01-10T12:30:00Z", None),
+        ("2026-01-11", "2026-01-10T10:00:00Z", "2026-01-10T10:00:00Z", UNKNOWN),  # begins at 10:00Z on the 10th
+        ("2026-01-11", "2026-01-10T09:50:00Z", "2026-01-10T10:00:00Z", NEWER),  # all of that day is later
+        ("2026-01-11", "2026-01-10T09:50:00Z", "2026-01-10T09:59:59Z", None),  # not begun anywhere at as_of
+    ],
+)
+def test_date_limits_are_the_furthest_time_zones(day, used_at, as_of, reason):
+    used = [r | {"effectiveDateTime": used_at} for r in (vital("resp_rate", 18), *rest())]
+    skipped = vital("resp_rate", 30, effectiveDateTime=day)
+    out = qsofa(*used, skipped, as_of=datetime.fromisoformat(as_of))
+    assert missing(out) == ({"resp_rate": reason} if reason else {})
+
+
+def test_newer_unusable_reading_is_noticed_by_its_effective_instant():
+    newer = vital("resp_rate", 30, status="preliminary", effectiveInstant="2026-01-10T11:55:00Z")
+    del newer["effectiveDateTime"]
+    assert missing(qsofa(vital("resp_rate", 18, 20), newer, *rest())) == {"resp_rate": NEWER}
+
+
+def test_known_newer_reading_is_reported_before_one_of_unknown_time():
+    undated = vital("resp_rate", 30, effectiveDateTime=None)
+    newer = vital("resp_rate", 30, 5, status="preliminary")
+    for order in ([undated, newer], [newer, undated]):
+        assert missing(qsofa(vital("resp_rate", 18, 20), *order, *rest())) == {"resp_rate": NEWER}
+
+
+def test_stale_and_conflicting_keep_their_own_reason():
+    newer = vital("resp_rate", 30, 5, status="preliminary")
+    assert missing(qsofa(vital("resp_rate", 18, 61), newer, *rest())) == {"resp_rate": "stale"}
+    pair = [vital("resp_rate", 18), vital("resp_rate", 24)]
+    assert missing(qsofa(*pair, newer, *rest())) == {"resp_rate": "conflicting"}
+
+
+def test_newer_unusable_reading_of_another_input_does_not_matter():
+    out = qsofa(vital("resp_rate", 18, 20), vital("weight_kg", 70, 5, status="preliminary"), *rest())
+    assert missing(out) == {}
+
+
+def test_every_score_refuses_a_newer_unusable_reading():
+    weight = [vital("weight_kg", 70, 20), vital("weight_kg", 90, 5, status="preliminary"), vital("height_cm", 170)]
+    out = fhir.bmi_from_bundle(bundle(*weight), as_of=AS_OF, max_age=MAX_AGE)
+    assert missing(out) == {"weight_kg": NEWER}
+    # A panel with one unusable part: its systolic is not paired with an older diastolic.
+    panel = obs("85354-9", 0, "", 5)
+    del panel["valueQuantity"]
+    panel["component"] = [
+        {"code": coded("8480-6"), "valueQuantity": qty(85, "mm[Hg]")},
+        {"code": coded("8462-4"), "valueQuantity": {**qty(50, "mm[Hg]"), "comparator": "<"}},
+    ]
+    assert missing(curb_pressures(panel, vital("sbp", 120, 20), vital("dbp", 80, 20))) == {"dbp": NEWER}
 
 
 def test_different_values_at_the_same_time_conflict():
@@ -362,9 +503,10 @@ def test_tiny_difference_across_a_threshold_conflicts_in_any_order():
 
 def test_later_data_never_changes_an_earlier_score():
     past = [vital("resp_rate", 18), *rest()]
-    later = vital("resp_rate", 40, -5)
-    before, after = qsofa(*past), qsofa(*past, later)
-    assert (before["result"], before["inputs"]) == (after["result"], after["inputs"])
+    before = qsofa(*past)
+    for change in ({}, *UNUSABLE):
+        after = qsofa(*past, vital("resp_rate", 40, -5, **change))
+        assert (before["result"], before["inputs"]) == (after["result"], after["inputs"])
 
 
 # --- confusion and age are never guessed --------------------------------------
