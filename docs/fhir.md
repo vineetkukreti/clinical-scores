@@ -113,6 +113,12 @@ Fahrenheit is not accepted for the same reason: 101 °F is 38.33 °C, and the ch
 older pair is not used instead. The two can come from different times, for example when the newest panel contains only
 one of them, so this reason does not always mean a typing error.
 
+**Panel without a pressure.** The FHIR [blood pressure profile](https://hl7.org/fhir/R4/bp.html) requires both a systolic
+and a diastolic component in panel 85354-9. One that is left out, or has no LOINC code, counts as skipped with `no_value`,
+just like one with a `dataAbsentReason`. So a newer panel that was attempted but gave no systolic stops an older systolic
+from being used. This also applies to a panel that only points to its readings with `hasMember`: it does not matter if it
+has the same time as they do, but if it is later, there is no score.
+
 **Age.** NEWS2 is not for people under 16. If `Patient.birthDate` shows this, or is present but unusable, there
 is no score. Without a birth date the caller must check. Pregnancy is never checked.
 
@@ -190,11 +196,17 @@ This applies whatever the reason for skipping, so a pending (`registered`) resul
 A relative reference (`Patient/1`) is resolved against the `fullUrl` of its own entry, as the
 [FHIR rules](https://hl7.org/fhir/R4/bundle.html#references) say. An absolute reference must equal the
 Patient entry's `fullUrl`; if that is absent, the bundle is refused. If the observation's entry has no
-RESTful `fullUrl`, a relative reference is matched on the id alone. A Patient without an id, or with one that is not a
+RESTful `fullUrl`, FHIR gives a relative reference no meaning. It is matched on the id alone only if the Patient's entry
+names no server either; otherwise the bundle is refused, because the observation may be from another server. **To fix this,
+keep each entry's `fullUrl` when merging pages or building a bundle.** A Patient without an id, or with one that is not a
 string, can only be matched by its `fullUrl`.
 
 If the Patient has an id and a RESTful `fullUrl` that names a different one, the bundle is refused: FHIR says the two
 [must not disagree](https://hl7.org/fhir/R4/bundle-definitions.html#Bundle.entry.fullUrl), and which is right is not known.
+
+A `fullUrl` that names a server in another form, such as `https://a.example/Observation/1/_history/2`, is not ignored: FHIR does not
+allow a version there. On a Patient with an id the bundle is refused, and an Observation with a relative `subject` is skipped
+(`unsupported_subject`).
 
 Accepted `subject` references are `Patient/<id>`, `http(s)://<server>/Patient/<id>`, `urn:uuid:` and `urn:oid:`.
 A `urn:` reference does not say what it names, so the bundle must contain the Patient with that `fullUrl`, or it is
@@ -207,8 +219,8 @@ refused. All others are skipped:
 
 ## Limits
 
-- A blood pressure panel (85354-9) with no components, for example only a `dataAbsentReason`, is not noticed, so it does
-  not stop an older pressure from being used.
+- If no entry names a server, observations with the same relative `subject` count as one patient. Nothing in such a bundle
+  could show that they came from different servers.
 - Python's `json.loads` turns every number with a decimal point into a float, so extra digits are lost before the adapter
   sees them. To have them checked, use `json.loads(text, parse_float=Decimal)`.
 - If `issued` is absent, the adapter cannot tell when a result became available.

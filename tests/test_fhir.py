@@ -846,13 +846,43 @@ def test_same_patient_id_on_another_server_is_refused(patient_url, observation_u
     [
         (f"{A}/Patient/synthetic", f"{A}/Observation/1", "Patient/synthetic"),
         (f"{A}/Patient/synthetic", f"{A}/Observation/1", f"{A}/Patient/synthetic"),
-        (f"{A}/Patient/synthetic", None, "Patient/synthetic"),
+        (f"{A}/Patient/synthetic", None, f"{A}/Patient/synthetic"),
+        # No entry names a server, so there is nothing to tell apart.
         (None, None, "Patient/synthetic"),
+        ("urn:uuid:1", "urn:uuid:2", "Patient/synthetic"),
     ],
 )
 def test_patient_matches_on_the_same_server(patient_url, observation_url, reference):
     b = two_server_bundle(patient_url, observation_url, reference)
     assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+# FHIR gives a relative reference no meaning if its own entry has no RESTful fullUrl.
+@pytest.mark.parametrize("observation_url", [None, 5, "urn:uuid:2"])
+def test_relative_subject_of_unknown_server_does_not_match_a_patient_on_a_known_one(observation_url):
+    b = two_server_bundle(f"{A}/Patient/synthetic", observation_url, "Patient/synthetic")
+    with pytest.raises(ValueError, match="may be on another server") as error:
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+    assert "synthetic" not in str(error.value) and "a.example" not in str(error.value)
+
+
+def test_one_observation_of_unknown_server_is_not_combined_with_the_others():
+    b = two_server_bundle(f"{A}/Patient/synthetic", f"{A}/Observation/1", "Patient/synthetic")
+    del b["entry"][2]["fullUrl"]
+    with pytest.raises(ValueError, match="more than one"):
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+
+
+def test_full_urls_that_name_a_server_in_an_unsupported_way_are_not_ignored():
+    # Without the check, both servers would be forgotten and two people combined.
+    b = two_server_bundle(None, f"{A}/Observation/1/_history/1", "Patient/synthetic")
+    b["entry"][1]["fullUrl"] = f"{B}/Observation/1/_history/1"
+    out = fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+    assert missing(out) == dict.fromkeys(["resp_rate", "sbp", "gcs"], "unusable")
+    assert {i["reason"] for i in out["issues"]} == {"unsupported_subject"}
+    b = two_server_bundle(f"{A}/Patient/synthetic/_history/1", None, "Patient/synthetic")
+    with pytest.raises(ValueError, match="does not agree"):
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
 
 
 # Neither an absent id nor one that is not text is a name, so no text can match it.
@@ -871,7 +901,7 @@ def test_patient_without_an_id_still_matches_by_full_url():
     assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
 
 
-@pytest.mark.parametrize("reference", ["Patient/synthetic", f"{A}/Patient/other"])
+@pytest.mark.parametrize("reference", ["Patient/synthetic", f"{A}/Patient/synthetic", f"{A}/Patient/other"])
 def test_patient_whose_id_and_full_url_disagree_is_refused(reference):
     b = two_server_bundle(f"{A}/Patient/other", None, reference)
     with pytest.raises(ValueError, match="does not agree") as error:
@@ -915,6 +945,76 @@ def test_as_of_and_max_age_are_mandatory_and_checked():
     assert missing(qsofa(*now, max_age=dict.fromkeys(MAX_AGE, timedelta(0)))) == {}  # zero is a valid limit
     with pytest.raises(ValueError, match="'gcs'"):
         qsofa(max_age={"resp_rate": HOUR, "sbp": HOUR})
+
+
+# --- blood pressure panels without a pressure ------------------------------------
+
+
+def bp_panel(minutes_ago, components=None, **extra):
+    """A panel with the given {input name: value}; no `component` at all if None."""
+    panel = obs("85354-9", 0, "", minutes_ago, **extra)
+    del panel["valueQuantity"]
+    if components is not None:
+        panel["component"] = [
+            {"code": coded(CODES[name][0]), "valueQuantity": qty(value, "mm[Hg]")} for name, value in components.items()
+        ]
+    return panel
+
+
+def qsofa_pressure(*pressures):
+    return qsofa(vital("resp_rate", 18), vital("gcs", 15), *pressures)
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        bp_panel(5, dataAbsentReason={"text": "error"}),
+        bp_panel(5),
+        bp_panel(5, {}),
+        bp_panel(5, {"dbp": 40}),
+        bp_panel(5) | {"component": [{"code": {"text": "Systolic"}, "valueQuantity": qty(80, "mm[Hg]")}]},
+    ],
+)
+def test_newer_panel_without_a_systolic_is_not_hidden_by_an_older_reading(panel):
+    for order in ([panel, vital("sbp", 120, 50)], [vital("sbp", 120, 50), panel]):
+        out = qsofa_pressure(*order)
+        assert missing(out) == {"sbp": NEWER}
+        assert out["issues"] == [
+            {
+                "input": "sbp",
+                "source": "Observation/85354-9-5",
+                "reason": "no_value",
+                "observed_at": "2026-01-10T11:55:00+00:00",
+            }
+        ]
+    assert missing(qsofa_pressure(panel)) == {"sbp": "unusable"}
+
+
+def test_newer_panel_without_a_diastolic_is_noticed_too():
+    out = curb_pressures(vital("sbp", 120, 50), vital("dbp", 80, 50), bp_panel(5, {"sbp": 85}))
+    assert missing(out) == {"dbp": NEWER}
+    assert out["inputs"]["sbp"]["value"] == 85
+
+
+@pytest.mark.parametrize(
+    "panel",
+    [
+        bp_panel(50),  # older than the reading
+        bp_panel(10),  # same time: it states nothing that contradicts it, e.g. it only groups readings (hasMember)
+        bp_panel(5, status="entered-in-error"),
+        bp_panel(5, issued="2026-01-10T12:00:01Z"),  # not known at as_of
+    ],
+)
+def test_panel_without_pressures_that_cannot_hide_a_newer_one_is_only_listed(panel):
+    out = qsofa_pressure(vital("sbp", 120), panel)
+    assert missing(out) == {}
+    assert [i["input"] for i in out["issues"]] == ["sbp"]
+
+
+def test_complete_panel_and_other_observations_report_nothing_absent():
+    assert qsofa_pressure(bp_panel(5, {"sbp": 120, "dbp": 80}))["issues"] == []
+    assert curb_pressures(bp_panel(5, {"sbp": 120, "dbp": 80}))["issues"] == []
+    assert curb_pressures(vital("sbp", 120), vital("dbp", 80))["issues"] == []
 
 
 # --- blood pressure pairs ------------------------------------------------------

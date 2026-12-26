@@ -95,6 +95,11 @@ targets were not rerun, because their code did not change.
 were not rerun, because their code did not change. This check had not revealed the two errors fixed that day either: a
 Patient without an id matched the text `Patient/None`, and times less than a microsecond apart counted as equal.
 
+### Rerun after the checks for unknown servers and empty blood pressure panels (27 December 2026)
+
+`fhir` 574 of 574 are caught. The other targets were not rerun, because their code did not change. The errors fixed that day
+were again ones this check cannot show: one was a documented limit, and a test expected the other as correct behaviour.
+
 ### First run, score rules only (25 December 2026)
 
 The eight errors that 625 passing tests had missed, each now covered by a test:

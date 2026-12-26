@@ -149,14 +149,22 @@ def _codes(concept: Any, system: str) -> set[str]:
     return {c["code"] for c in codings if c.get("system") == system and isinstance(c.get("code"), str)}
 
 
+def _names_server(full_url: Any) -> bool:
+    return isinstance(full_url, str) and "://" in full_url  # not "urn:uuid:..."
+
+
 def _resolve(reference: str, full_url: Any) -> str:
     """Make a relative reference absolute, using the server its own entry came from.
 
     https://hl7.org/fhir/R4/bundle.html#references. It stays relative if the entry
-    has no RESTful fullUrl, because the server is then unknown.
+    names no server.
     """
-    base = _RESTFUL_URL.fullmatch(full_url) if isinstance(full_url, str) else None
-    return f"{base[1]}/{reference}" if base and _RELATIVE.fullmatch(reference) else reference
+    if not _RELATIVE.fullmatch(reference) or not _names_server(full_url):
+        return reference
+    base = _RESTFUL_URL.fullmatch(full_url)
+    if not base:  # e.g. ".../Observation/1/_history/2": there is a server, but this is not how to name it
+        raise _Unusable("unsupported_subject")
+    return f"{base[1]}/{reference}"
 
 
 def _aware(value: Any) -> bool:
@@ -321,6 +329,10 @@ def _measurements(obs: dict) -> list[tuple[str, set[str], dict]]:
     elements = [(codes, obs)]
     if BP_PANEL in codes:
         elements += [(_codes(c.get("code"), LOINC), c) for c in _dicts(obs.get("component"))]
+        # The FHIR profile requires both pressures. One that is left out was not obtained, just like one
+        # with a dataAbsentReason, so it gets an element without a value instead of going unnoticed.
+        stated = set().union(*(element_codes for element_codes, _ in elements))
+        elements += [({code}, {}) for name in ("sbp", "dbp") for code in _INPUTS[name].codes if code not in stated]
     found = []
     for element_codes, element in elements:
         known = element_codes & _INPUT_FOR_CODE.keys()
@@ -439,11 +451,18 @@ class _Chart:
             # Without an id, only the fullUrl says who this is: "Patient/None" is somebody else.
             known_as = {full_url}
             if isinstance(patient.get("id"), str):
-                known_as.add(f"Patient/{patient['id']}")
+                by_id = f"Patient/{patient['id']}"
+                if not _names_server(full_url):
+                    known_as.add(by_id)
                 # FHIR requires the two to agree. If they do not, which one is right is not known.
-                base = _RESTFUL_URL.fullmatch(full_url) if isinstance(full_url, str) else None
-                if base and full_url != f"{base[1]}/Patient/{patient['id']}":
+                elif not full_url.endswith(f"/{by_id}"):
                     raise ValueError("Patient.id does not agree with the fullUrl of its entry")
+                # Still relative, so the Observation may be from another server, about another person.
+                elif reference == by_id:
+                    raise ValueError(
+                        "Observation subject may be on another server than the Patient; "
+                        "give the Observation entry its RESTful fullUrl"
+                    )
             # Ids are unique only within a server, so an absolute reference must equal
             # the Patient's fullUrl. A matching id on another server is another person.
             if reference not in known_as:
