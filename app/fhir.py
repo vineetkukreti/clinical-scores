@@ -280,6 +280,9 @@ class _Chart:
                 if not _PATIENT_REFERENCE.fullmatch(reference) or subject.get("type") not in _PATIENT_TYPES:
                     raise _Unusable("unsupported_subject")
                 self._subjects.add(_resolve(reference, full_url))
+                # What was measured when it is not the subject, e.g. a fetus in the mother's record.
+                if obs.get("focus"):
+                    raise _Unusable("unsupported_focus")
                 if obs.get("modifierExtension") or element.get("modifierExtension"):
                     raise _Unusable("unknown_modifier_extension")
                 observed = _observed_at(obs, self.as_of)

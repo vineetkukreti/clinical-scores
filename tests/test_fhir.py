@@ -226,6 +226,7 @@ def test_freshness_compares_instants_across_offsets():
         ({"subject": {"reference": "https://a.example/fhir/Group/1"}}, "unsupported_subject"),
         ({"subject": {"reference": "Patient/synthetic", "type": "Group"}}, "unsupported_subject"),
         ({"subject": {"reference": "https://a.example/fhir/Observation/1#/Patient/p"}}, "unsupported_subject"),
+        ({"focus": [{"reference": "Patient/fetus"}]}, "unsupported_focus"),
         ({"modifierExtension": [{"url": "http://example.org/negated"}]}, "unknown_modifier_extension"),
         ({"effectiveDateTime": "2026-01-10"}, "no_exact_observation_time"),
         ({"effectiveDateTime": "2026-01-10T11:50:00"}, "no_exact_observation_time"),
@@ -278,6 +279,12 @@ def test_zero_respiratory_rate_is_a_measurement():
 @pytest.mark.parametrize("status", ["final", "amended", "corrected"])
 def test_final_and_corrected_results_are_used(status):
     assert missing(qsofa(vital("resp_rate", 18, status=status), *rest())) == {}
+
+
+def test_weight_and_height_of_two_different_people_in_one_record_are_not_combined():
+    people = [vital(n, v, focus=[{"reference": f"Patient/{p}"}]) for n, v, p in (("weight_kg", 70, "a"), ("height_cm", 170, "b"))]
+    out = fhir.bmi_from_bundle(bundle(*people), as_of=AS_OF, max_age=MAX_AGE)
+    assert missing(out) == {"weight_kg": "unusable", "height_cm": "unusable"}
 
 
 def test_reading_observed_and_issued_exactly_at_as_of_is_used():

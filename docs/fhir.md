@@ -125,6 +125,8 @@ The newest usable reading at `as_of` is used, if it is within `max_age`. An obse
 - its status is not `final`, `amended` or `corrected`
 - it has no `subject`, an unknown `modifierExtension`, or codes for two different analytes
 - its `subject` does not identify one patient across the bundle (`unsupported_subject`, see below)
+- it has a [`focus`](https://hl7.org/fhir/R4/observation-definitions.html#Observation.focus) (`unsupported_focus`), which
+  names what was measured when that is not the subject, such as a fetus in the mother's record
 - it has no `effectiveDateTime` or `effectiveInstant` with a time and time zone
 - it was observed, or `issued`, after `as_of`, so a score for a past time does not use later results
 - it has no numeric value, has a comparator such as `>`, or is outside the range the API accepts
