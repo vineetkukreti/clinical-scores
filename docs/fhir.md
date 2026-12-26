@@ -139,9 +139,8 @@ The newest usable reading at `as_of` is used, if it is within `max_age` and no n
 Different values with the same newest time are `conflicting`,
 however small the difference, because it could cross a threshold.
 
-Times are compared to the microsecond. A finer one, such as the seven digits .NET writes, is rounded up, so a result from
-just after `as_of` never counts as known. `observed_at` shows the rounded time. A reading can therefore pass `max_age`
-while being less than a microsecond too old.
+Times are compared exactly, with every digit given, such as the seven that .NET writes. Only `observed_at` is limited to
+microseconds, and shows a finer time rounded up. Two readings can therefore show the same `observed_at` when one is newer.
 
 ### When a skipped reading has the same time
 
@@ -191,7 +190,11 @@ This applies whatever the reason for skipping, so a pending (`registered`) resul
 A relative reference (`Patient/1`) is resolved against the `fullUrl` of its own entry, as the
 [FHIR rules](https://hl7.org/fhir/R4/bundle.html#references) say. An absolute reference must equal the
 Patient entry's `fullUrl`; if that is absent, the bundle is refused. If the observation's entry has no
-RESTful `fullUrl`, a relative reference is matched on the id alone.
+RESTful `fullUrl`, a relative reference is matched on the id alone. A Patient without an id, or with one that is not a
+string, can only be matched by its `fullUrl`.
+
+If the Patient has an id and a RESTful `fullUrl` that names a different one, the bundle is refused: FHIR says the two
+[must not disagree](https://hl7.org/fhir/R4/bundle-definitions.html#Bundle.entry.fullUrl), and which is right is not known.
 
 Accepted `subject` references are `Patient/<id>`, `http(s)://<server>/Patient/<id>`, `urn:uuid:` and `urn:oid:`.
 A `urn:` reference does not say what it names, so the bundle must contain the Patient with that `fullUrl`, or it is

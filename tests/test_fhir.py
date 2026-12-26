@@ -336,6 +336,52 @@ def test_time_finer_than_a_microsecond_is_reported_rounded_up():
     assert out["inputs"]["resp_rate"]["observed_at"] == "2026-01-10T11:50:00.123457+00:00"
 
 
+@pytest.mark.parametrize(
+    "observed, issued, usable",
+    [
+        ("0000009", "0000001", False),
+        ("0000001", "0000009", True),
+        ("0000001", "000000100", True),  # the same time, written with more digits
+        ("0000001", "000000", False),
+    ],
+)
+def test_issued_before_observed_is_noticed_below_a_microsecond(observed, issued, usable):
+    at = "2026-01-10T11:50:00."
+    out = qsofa(vital("resp_rate", 18, effectiveDateTime=f"{at}{observed}Z", issued=f"{at}{issued}Z"), *rest())
+    assert missing(out) == ({} if usable else {"resp_rate": "unusable"})
+    assert [i["reason"] for i in out["issues"]] == ([] if usable else ["issued_before_observed"])
+
+
+def test_newest_reading_is_found_below_a_microsecond_in_any_order():
+    readings = [vital("resp_rate", v, effectiveDateTime=f"2026-01-10T11:50:00.{t}Z") for v, t in ((18, "0000001"), (24, "0000009"))]
+    for pair in (readings, readings[::-1]):
+        assert qsofa(*pair, *rest())["inputs"]["resp_rate"]["value"] == 24
+
+
+@pytest.mark.parametrize("skipped_at, reason", [("0000009", "newer_reading_unusable"), ("0000005", None), ("0000001", None)])
+def test_skipped_reading_newer_by_less_than_a_microsecond_is_noticed(skipped_at, reason):
+    used = vital("resp_rate", 18, effectiveDateTime="2026-01-10T11:50:00.0000005Z")
+    # An unknown unit, so the values cannot be compared and only the time can stop the score.
+    skipped = obs("9279-1", 40, "/h", effectiveDateTime=f"2026-01-10T11:50:00.{skipped_at}Z")
+    assert missing(qsofa(used, skipped, *rest())) == ({"resp_rate": reason} if reason else {})
+
+
+@pytest.mark.parametrize("time, reason", [("11:00:00", None), ("11:00:00.0000001", None), ("10:59:59.9999999", "stale")])
+def test_freshness_limit_is_exact_below_a_microsecond(time, reason):
+    out = qsofa(vital("resp_rate", 18, effectiveDateTime=f"2026-01-10T{time}Z"), *rest())
+    assert missing(out) == ({"resp_rate": reason} if reason else {})
+
+
+@pytest.mark.parametrize("fold, observed", [(0, "00:30:00"), (1, "01:30:00")])
+def test_time_just_after_as_of_is_unknown_in_the_hour_that_repeats(fold, observed):
+    # 01:30 happens twice in London on 25 October 2026.
+    as_of = datetime(2026, 10, 25, 1, 30, tzinfo=ZoneInfo("Europe/London"), fold=fold)
+    for digits, known in (("0000000", True), ("0000001", False)):
+        time = f"2026-10-25T{observed}.{digits}Z"
+        resources = [{**r, "effectiveDateTime": time} for r in (vital("resp_rate", 18), *rest())]
+        assert (qsofa(*resources, as_of=as_of)["status"] == "complete") is known
+
+
 def test_time_that_rounds_up_past_the_last_representable_one_is_skipped():
     late = vital("resp_rate", 24, effectiveDateTime="9999-12-31T23:59:59.9999999Z")
     assert missing(qsofa(late, *rest())) == {"resp_rate": "unusable"}
@@ -807,6 +853,30 @@ def test_same_patient_id_on_another_server_is_refused(patient_url, observation_u
 def test_patient_matches_on_the_same_server(patient_url, observation_url, reference):
     b = two_server_bundle(patient_url, observation_url, reference)
     assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+# Neither an absent id nor one that is not text is a name, so no text can match it.
+@pytest.mark.parametrize("patient_id, reference", [(None, "Patient/None"), (7, "Patient/7"), (True, "Patient/True")])
+@pytest.mark.parametrize("patient_url", [None, "urn:uuid:1", f"{A}/Patient/synthetic"])
+def test_patient_without_a_usable_id_matches_no_relative_reference(patient_id, reference, patient_url):
+    b = two_server_bundle(patient_url, None, reference)
+    b["entry"][0]["resource"]["id"] = patient_id
+    with pytest.raises(ValueError, match="does not match"):
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+
+
+def test_patient_without_an_id_still_matches_by_full_url():
+    b = two_server_bundle(f"{A}/Patient/synthetic", f"{A}/Observation/1", "Patient/synthetic")
+    del b["entry"][0]["resource"]["id"]
+    assert fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)["status"] == "complete"
+
+
+@pytest.mark.parametrize("reference", ["Patient/synthetic", f"{A}/Patient/other"])
+def test_patient_whose_id_and_full_url_disagree_is_refused(reference):
+    b = two_server_bundle(f"{A}/Patient/other", None, reference)
+    with pytest.raises(ValueError, match="does not agree") as error:
+        fhir.qsofa_from_bundle(b, as_of=AS_OF, max_age=MAX_AGE)
+    assert "synthetic" not in str(error.value) and "other" not in str(error.value)
 
 
 def test_relative_references_from_two_servers_are_two_patients():

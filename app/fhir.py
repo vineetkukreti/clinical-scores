@@ -14,7 +14,7 @@ import math
 import operator
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
@@ -119,7 +119,21 @@ _CODED_INPUTS = ("consciousness", "on_oxygen")
 _AGREES = {None: operator.eq, "<": operator.lt, "<=": operator.le, ">=": operator.ge, ">": operator.gt}
 # datetime holds microseconds, and fromisoformat drops any digits after them.
 _BELOW_MICROSECOND = re.compile(r"[.,]\d{6}(\d+)")
-_EARLIEST, _LATEST = (limit.replace(tzinfo=timezone.utc) for limit in (datetime.min, datetime.max))
+
+
+@dataclass(frozen=True, order=True)
+class _Moment:
+    """A time that compares exactly, however many digits its seconds have."""
+
+    start: datetime  # cut off after the microsecond
+    beyond: Fraction = Fraction(0)  # the digits after that, as a fraction of a microsecond
+    shown: Optional[datetime] = field(default=None, compare=False)  # rounded up, for output; None if exact
+
+    def isoformat(self) -> str:
+        return (self.shown or self.start).isoformat()
+
+
+_EARLIEST, _LATEST = (_Moment(limit.replace(tzinfo=timezone.utc)) for limit in (datetime.min, datetime.max))
 
 
 class _Unusable(Exception):
@@ -149,25 +163,24 @@ def _aware(value: Any) -> bool:
     return isinstance(value, datetime) and value.utcoffset() is not None
 
 
-def _parse_time(value: Any, reason: str) -> datetime:
+def _parse_time(value: Any, reason: str) -> _Moment:
     """Parse a FHIR dateTime/instant. Date-only values cannot be checked for freshness.
 
-    A finer time than a microsecond is rounded up. Rounded down, a result from just after as_of
-    would count as known at as_of.
+    Digits below a microsecond are kept, because they can decide which of two times is later.
     """
     try:
         parsed = datetime.fromisoformat(value)
         dropped = _BELOW_MICROSECOND.search(value)
-        if dropped and int(dropped[1]) > 0:
-            parsed += timedelta(microseconds=1)
+        beyond = Fraction(f"0.{dropped[1]}") if dropped else Fraction(0)
+        shown = parsed + timedelta(microseconds=1) if beyond else None
     except (TypeError, ValueError, OverflowError):
         raise _Unusable(reason) from None
     if not _aware(parsed):
         raise _Unusable(reason)
-    return parsed
+    return _Moment(parsed, beyond, shown)
 
 
-def _observed_at(obs: dict, as_of: datetime) -> datetime:
+def _observed_at(obs: dict, as_of: _Moment) -> _Moment:
     observed = _parse_time(obs.get("effectiveDateTime") or obs.get("effectiveInstant"), "no_exact_observation_time")
     issued = observed if obs.get("issued") is None else _parse_time(obs["issued"], "invalid_issued_time")
     # One of the two times is wrong, and which one is not known, so neither can show freshness.
@@ -181,7 +194,7 @@ def _observed_at(obs: dict, as_of: datetime) -> datetime:
     return observed
 
 
-def _possible_times(obs: dict) -> tuple[datetime, datetime]:
+def _possible_times(obs: dict) -> tuple[_Moment, _Moment]:
     """Return the earliest and latest moment at which a skipped observation can have been made.
 
     They are equal if its time is exact. A period counts from its end, when its result is complete.
@@ -197,7 +210,7 @@ def _possible_times(obs: dict) -> tuple[datetime, datetime]:
     try:
         # A date without a time zone: local time is between UTC-12 and UTC+14.
         midnight = datetime.combine(date.fromisoformat(given[:10]), time(), timezone.utc)
-        return midnight - timedelta(hours=14), midnight + timedelta(hours=36)
+        return _Moment(midnight - timedelta(hours=14)), _Moment(midnight + timedelta(hours=36))
     except (TypeError, ValueError, OverflowError):
         return _EARLIEST, _LATEST
 
@@ -325,8 +338,8 @@ def _measurements(obs: dict) -> list[tuple[str, set[str], dict]]:
 class _Skipped:
     """A reading that was skipped, but not withdrawn, and was known at as_of."""
 
-    earliest: datetime  # when it can have been made
-    latest: datetime
+    earliest: _Moment  # when it can have been made
+    latest: _Moment
     codes: set[str]
     element: Optional[dict]  # None if its value must not be compared with a usable reading
 
@@ -344,6 +357,9 @@ class _Chart:
         if any(link.get("relation") in OTHER_PAGES for link in _dicts(bundle.get("link"))):
             raise ValueError("Bundle has further pages; merge every page before scoring")
         self.as_of = as_of
+        # In UTC, because Python never treats a time in the hour that repeats when clocks go back
+        # as equal to the same instant in another zone.
+        self._now = _Moment(as_of.astimezone(timezone.utc))
         self.readings: dict[str, list[dict]] = {name: [] for name in (*_INPUTS, *_CODED_INPUTS)}
         self.issues: list[dict] = []
         self._skipped: dict[str, list[_Skipped]] = {name: [] for name in self.readings}
@@ -379,7 +395,7 @@ class _Chart:
                     raise _Unusable("unsupported_focus")
                 if obs.get("modifierExtension") or element.get("modifierExtension"):
                     raise _Unusable("unknown_modifier_extension")
-                observed = _observed_at(obs, self.as_of)
+                observed = _observed_at(obs, self._now)
                 read = _finding if name in _CODED_INPUTS else _quantity
                 value, original = read(name, codes, element)
             except _Unusable as exc:
@@ -401,7 +417,7 @@ class _Chart:
             issued = None
         # Not known at as_of, so it must not affect a score for that time. If it was issued by then
         # it was known, even if its observation time is wrongly in the future.
-        if (earliest if issued is None else issued) > self.as_of:
+        if (earliest if issued is None else issued) > self._now:
             return
         # A result cannot be issued before it was observed, which limits an inexact time.
         if issued is not None:
@@ -420,9 +436,17 @@ class _Chart:
             raise ValueError("Observation subject is not shown to be a Patient; include the Patient in the Bundle")
         if self._subjects and self._patients:
             (reference,), ((full_url, patient),) = self._subjects, self._patients
+            # Without an id, only the fullUrl says who this is: "Patient/None" is somebody else.
+            known_as = {full_url}
+            if isinstance(patient.get("id"), str):
+                known_as.add(f"Patient/{patient['id']}")
+                # FHIR requires the two to agree. If they do not, which one is right is not known.
+                base = _RESTFUL_URL.fullmatch(full_url) if isinstance(full_url, str) else None
+                if base and full_url != f"{base[1]}/Patient/{patient['id']}":
+                    raise ValueError("Patient.id does not agree with the fullUrl of its entry")
             # Ids are unique only within a server, so an absolute reference must equal
             # the Patient's fullUrl. A matching id on another server is another person.
-            if reference not in (full_url, f"Patient/{patient.get('id')}"):
+            if reference not in known_as:
                 raise ValueError("Observation subject does not match the Patient in the Bundle")
 
     def latest(self, name: str, max_age: timedelta) -> dict | str:
@@ -435,7 +459,7 @@ class _Chart:
         if not readings:
             return "unusable" if any(i["input"] == name for i in self.issues) else "not_found"
         newest = max(r["observed_at"] for r in readings)
-        if self.as_of - newest > max_age:
+        if self._now.start - newest.start > max_age:
             return "stale"
         tied = [r for r in readings if r["observed_at"] == newest]
         # Exact: nearly equal values can fall on opposite sides of a score threshold.
