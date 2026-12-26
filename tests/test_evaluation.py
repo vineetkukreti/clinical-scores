@@ -206,6 +206,32 @@ def test_identical_duplicates_do_not_conflict():
     assert score_at([Measurement("k", 9, 1)] * 2, 2, lambda v: v["k"], {"k": 24}).score == 9
 
 
+@pytest.mark.parametrize("other", [True, Decimal(1), "1"])
+def test_equal_values_that_scores_treat_differently_conflict_in_any_order(other):
+    def score(v):
+        return scores.qsofa(v["resp_rate"], altered_mentation=False, sbp=120)["score"]
+
+    for order in itertools.permutations([Measurement("resp_rate", 1, 1), Measurement("resp_rate", other, 1)]):
+        point = score_at(order, 2, score, {"resp_rate": 24})
+        assert (point.score, point.unusable) == (None, ("resp_rate",))
+
+
+@pytest.mark.parametrize("a, b", [(1, 1.0), (True, True), ("alert", "alert")])
+def test_the_same_value_reported_twice_does_not_conflict(a, b):
+    for order in ([a, b], [b, a]):
+        assert score_at([Measurement("k", v, 1) for v in order], 2, lambda v: 7, {"k": 24}).score == 7
+
+
+def test_numpy_booleans_are_the_same_kind_as_python_ones():
+    # NumPy is not a dependency, so its scalar is imitated: NumPy 1 calls the type bool_, NumPy 2 bool.
+    for name in ("bool_", "bool"):
+        numpy_true = type(name, (), {"__eq__": lambda self, other: other == 1, "__ne__": lambda self, other: other != 1})()
+        for order in ([True, numpy_true], [numpy_true, True]):
+            assert score_at([Measurement("k", v, 1) for v in order], 2, lambda v: 7, {"k": 24}).score == 7
+        for order in ([1, numpy_true], [numpy_true, 1]):
+            assert score_at([Measurement("k", v, 1) for v in order], 2, lambda v: 7, {"k": 24}).score is None
+
+
 def test_only_the_newest_values_can_conflict():
     old_conflict = [Measurement("k", 9, 1), Measurement("k", 5, 1)]
     for resolved_by in (Measurement("k", 7, 2), Measurement("k", 7, 1, available_h=2)):

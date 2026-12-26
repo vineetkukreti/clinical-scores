@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from numbers import Real
 from typing import Any, Optional
 
 
@@ -27,6 +28,22 @@ def _is_missing(value: Any) -> bool:
         return bool(value != value)
     except (TypeError, ValueError):  # e.g. pandas.NA, whose comparisons are neither true nor false
         return True
+
+
+def _kind(value: Any) -> type:
+    """Tell apart values that are equal but that a score may treat differently.
+
+    True == 1 and Decimal(1) == 1, yet a respiratory rate of 1 is scored and the others are
+    refused. All real numbers, including NumPy ones, are one kind.
+    """
+    if type(value).__name__ in ("bool", "bool_"):  # bool_ is the NumPy 1 name
+        return bool
+    return Real if isinstance(value, Real) else type(value)
+
+
+def _differ(a: Any, b: Any) -> bool:
+    """Whether two values reported for the same time disagree. A missing one disagrees with any other."""
+    return _is_missing(a) or _is_missing(b) or _kind(a) is not _kind(b) or a != b
 
 
 @dataclass(frozen=True)
@@ -71,7 +88,8 @@ def score_at(
     clinical decision. Use ``math.inf`` for inputs that do not go stale.
 
     Different values with the same measurement and availability times conflict, and
-    the input is unusable. The order of ``measurements`` never changes the result.
+    the input is unusable. So do True and 1: they are equal, but scores do not treat them alike.
+    The order of ``measurements`` never changes the result.
     """
     if not max_age_h:
         raise ValueError("max_age_h must name at least one input")
@@ -90,8 +108,8 @@ def score_at(
             latest[m.name] = m
             conflicting.discard(m.name)
         elif (m.measured_h, m.available_h) == (current.measured_h, current.available_h):
-            # Nothing says which is right. A missing value also conflicts with a present one.
-            if _is_missing(m.value) or _is_missing(current.value) or m.value != current.value:
+            # Nothing says which is right.
+            if _differ(m.value, current.value):
                 conflicting.add(m.name)
 
     unusable = tuple(

@@ -72,7 +72,8 @@ Ratios with a zero denominator are `None` (`n/a` in the table), never zero.
 - For one measurement time, the value reported last is a correction and is used. If
   two different values also share the reporting time, or one of them is missing, the
   input is unusable until a newer value or a correction arrives. The order of the
-  rows never decides.
+  rows never decides. `True` and `1` count as different, as do `Decimal("1")` and `1`,
+  because a score can accept one and refuse the other; `1` and `1.0` are the same.
 
 ## Limitations
 
