@@ -22,8 +22,8 @@ from evaluation.alert_burden import (
 from evaluation.inputs import Measurement, ScoredPoint, score_at
 
 
-def enc(name, end, points, event=None):
-    return Encounter(name, 0, end, tuple(ScoredPoint(t, s) for t, s in points), event)
+def enc(name, end, points, event=None, follow_up=None):
+    return Encounter(name, 0, end, tuple(ScoredPoint(t, s) for t, s in points), event, follow_up)
 
 
 # A: event at 48 h, alerts (>=2) at 20, 40 and 44 h. B: no event, one alert. C: event at 24 h, never scored
@@ -42,11 +42,15 @@ def test_hand_worked_cohort():
         assert (r.encounters, r.patient_days, r.events, r.alerts) == (3, 6, 2, 4)
         assert r.alerts_per_100_patient_days == pytest.approx(400 / 6)
         assert (r.events_caught, r.sensitivity) == (1, 0.5)
-    assert (six.true_alerts, six.ppv, six.number_needed_to_evaluate) == (1, 0.25, 4)
-    assert (day.true_alerts, day.ppv, day.number_needed_to_evaluate) == (2, 0.5, 2)
-    assert (three_days.true_alerts, three_days.ppv) == (3, 0.75)
-    # C's 20 h score is missing: visible at 6 h, while its 4 h score falls inside 24 h.
-    assert (six.events_without_score, day.events_without_score) == (1, 0)
+    assert (six.true_alerts, six.ppv_range, six.number_needed_to_evaluate_range) == (1, (0.25, 0.25), (4, 4))
+    assert (day.true_alerts, day.ppv_range, day.number_needed_to_evaluate_range) == (2, (0.5, 0.5), (2, 2))
+    # B leaves 36 h after its alert, so at 72 h nobody knows whether that alert was true.
+    assert (six.alerts_unresolved, day.alerts_unresolved, three_days.alerts_unresolved) == (0, 0, 1)
+    assert (three_days.true_alerts, three_days.ppv_range) == (3, (0.75, 1))
+    assert three_days.number_needed_to_evaluate_range == pytest.approx((1, 4 / 3))
+    # C's 20 h score is missing: visible at 6 h, while its 4 h score falls inside 24 h but is only 1.
+    assert (six.events_without_score, six.events_below_threshold) == (1, 0)
+    assert (day.events_without_score, day.events_below_threshold) == (0, 1)
 
 
 def test_points_at_or_after_the_event_never_count():
@@ -72,11 +76,101 @@ def test_refractory_period_counts_from_the_last_fired_alert():
     assert alert_times(e, 2, refractory_h=4) == [0, 4, 8]
 
 
+def test_nothing_is_suppressed_unless_a_refractory_period_is_given():
+    e = enc("x", 24, [(1, 2), (1, 2), (1.5, 2)])  # two scores can share a time
+    assert alert_times(e, 2) == [1, 1, 1.5]
+    assert alert_burden([e], [2], [6])[0].alerts == 3
+
+
 def test_undefined_ratios_are_none_not_zero():
     quiet = alert_burden([enc("x", 24, [(1, 0)])], [2], [6])[0]
     assert (quiet.alerts_per_100_patient_days, quiet.sensitivity, quiet.sensitivity_ci95) == (0, None, None)
-    assert (quiet.ppv, quiet.number_needed_to_evaluate) == (None, None)
+    assert (quiet.ppv_range, quiet.number_needed_to_evaluate_range) == (None, None)
     assert "n/a" in to_markdown([quiet])
+    false_alert = alert_burden([enc("x", 24, [(1, 2)])], [2], [6])[0]
+    assert (false_alert.ppv_range, false_alert.number_needed_to_evaluate_range) == ((0, 0), None)
+
+
+@pytest.mark.parametrize(
+    "end, follow_up, unresolved",
+    [(12.9, None, 1), (13, None, 0), (12, 12.9, 1), (12, 13, 0)],  # alert at 7 h, horizon 6 h
+)
+def test_alert_is_unresolved_until_follow_up_covers_the_horizon(end, follow_up, unresolved):
+    row = alert_burden([enc("x", end, [(7, 2)], follow_up=follow_up)], [2], [6])[0]
+    assert (row.alerts, row.true_alerts, row.alerts_unresolved) == (1, 0, unresolved)
+    assert row.ppv_range == (0, unresolved)
+
+
+def test_unresolved_only_alerts_leave_the_upper_nne_open():
+    row = alert_burden([enc("x", 8, [(5, 2), (7, 2)])], [2], [6])[0]
+    assert row.number_needed_to_evaluate_range == (1, math.inf)
+    assert "| 2/2 | 0.00-1.00 | >=1.0 |" in to_markdown([row])
+
+
+def test_follow_up_boundary_survives_float_rounding():
+    assert 0.7 - 0.6 < 0.1
+    assert alert_burden([enc("x", 0.7, [(0.6, 2)])], [2], [0.1])[0].alerts_unresolved == 0
+
+
+def test_an_event_settles_every_earlier_alert_even_if_follow_up_then_stops():
+    # The 1 h alert is false at 6 h because the event came at 10 h; the 5 h alert is true.
+    row = alert_burden([enc("x", 10, [(1, 2), (5, 2)], event=10)], [2], [6])[0]
+    assert (row.alerts, row.true_alerts, row.alerts_unresolved) == (2, 1, 0)
+
+
+def test_event_after_discharge_counts_without_adding_patient_days():
+    row = alert_burden([enc("x", 24, [(20, 2)], event=30, follow_up=96)], [2], [24])[0]
+    assert (row.true_alerts, row.events_caught, row.patient_days) == (1, 1, 1)
+
+
+def test_ppv_range_contains_the_ppv_that_full_follow_up_would_give():
+    rng = random.Random(2)
+    full, cut = [], []
+    for i in range(300):
+        stay = rng.uniform(4, 24)
+        points = [(t, rng.randint(0, 3)) for t in range(int(stay) + 1)]
+        event = rng.choice([None, rng.uniform(1, 76)])  # no stay plus 72 h ends before 76 h
+        full.append(enc(str(i), stay, points, event, follow_up=stay + 72))
+        cut.append(enc(str(i), stay, points, event if event is not None and event <= stay else None))
+    for complete, partial in zip(alert_burden(full, [2]), alert_burden(cut, [2])):
+        assert complete.alerts == partial.alerts
+        assert complete.alerts_unresolved == 0
+        assert complete.ppv_range[0] == complete.ppv_range[1]
+        low, high = partial.ppv_range
+        assert low < complete.ppv_range[0] < high
+
+
+def test_missed_event_is_reported_as_silenced_when_an_earlier_alert_suppressed_it():
+    # Alerts are possible at 3.5, 5 and 8 h. With 8 h of silence only the first fires, 6.5 h before the event.
+    e = enc("x", 12, [(3.5, 2), (5, 2), (8, 2)], event=10)
+
+    def outcome(refractory_h, horizon_h):
+        r = alert_burden([e], [2], [horizon_h], refractory_h)[0]
+        return r.events_caught, r.events_below_threshold, r.events_silenced, r.events_without_score
+
+    assert outcome(0, 6) == (1, 0, 0, 0)
+    assert outcome(8, 6) == (0, 0, 1, 0)
+    assert outcome(8, 6.5) == (1, 0, 0, 0)
+
+
+def test_a_high_score_before_the_horizon_does_not_make_a_miss_silenced():
+    e = enc("x", 24, [(2, 3), (18, 1), (19, None)], event=20)
+    row = alert_burden([e], [2], [6], refractory_h=24)[0]
+    assert (row.events_below_threshold, row.events_silenced, row.events_without_score) == (1, 0, 0)
+
+
+def test_every_event_is_caught_or_missed_for_exactly_one_reason():
+    rng = random.Random(3)
+    cohort = [
+        enc(str(i), 96, [(t, rng.choice([None, 0, 1, 2, 3])) for t in range(0, 96, 5)], rng.uniform(1, 96))
+        for i in range(200)
+    ]
+    for r in alert_burden(cohort, [1, 2, 3], refractory_h=12):
+        reasons = (r.events_below_threshold, r.events_silenced, r.events_without_score)
+        assert r.events_caught + sum(reasons) == r.events == 200
+    six_hours = alert_burden(cohort, [3], [6], refractory_h=12)[0]
+    assert min(six_hours.events_below_threshold, six_hours.events_silenced, six_hours.events_without_score) > 0
+    assert alert_burden(cohort, [3], [6])[0].events_silenced == 0  # nothing is suppressed without a silent period
 
 
 # Newcombe, Stat Med 1998;17:857-872: worked examples for the Wilson score method without continuity correction.
@@ -128,6 +222,11 @@ def test_monotone_in_threshold_and_horizon():
         lambda: enc("x", 24, [], event=25),
         lambda: enc("x", 24, [], event=0),
         lambda: enc("x", 24, [(25, 1)]),
+        lambda: enc("x", 24, [(25, 1)], follow_up=48),  # follow-up is not monitoring
+        lambda: enc("x", 24, [], follow_up=23),
+        lambda: enc("x", 24, [], follow_up=math.inf),
+        lambda: enc("x", 24, [], follow_up=math.nan),
+        lambda: enc("x", 24, [], event=49, follow_up=48),
         lambda: enc("x", 24, [(1, math.nan)]),
         lambda: Measurement("sbp", 100, 2, available_h=1),
         lambda: score_at([], 1, len, {}),
@@ -137,6 +236,8 @@ def test_monotone_in_threshold_and_horizon():
         lambda: alert_burden([enc("x", 1, [])], []),
         lambda: alert_burden([enc("x", 1, [])], [2], [0]),
         lambda: alert_burden([enc("x", 1, [])], [2], refractory_h=-1),
+        lambda: alert_burden([enc("x", 1, [])], [2], refractory_h=math.inf),
+        lambda: alert_burden([enc("x", 1, [])], [math.nan]),
         lambda: wilson_interval(2, 1),
     ],
 )

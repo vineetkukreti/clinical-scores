@@ -10,6 +10,7 @@ References:
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Optional
@@ -27,16 +28,26 @@ class Encounter:
     start_h: float
     end_h: float
     points: tuple[ScoredPoint, ...]
-    event_h: Optional[float] = None  # first outcome event; None if there was none
+    event_h: Optional[float] = None  # first outcome event; None if none was seen
+    # Outcomes are known up to here, which may be after discharge. None means end_h.
+    follow_up_end_h: Optional[float] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "points", tuple(sorted(self.points, key=lambda p: p.at_h)))
         if not (math.isfinite(self.start_h) and math.isfinite(self.end_h) and self.start_h < self.end_h):
             raise ValueError(f"{self.encounter_id}: start_h must be before end_h")
-        if self.event_h is not None and not self.start_h < self.event_h <= self.end_h:
-            raise ValueError(f"{self.encounter_id}: event_h must be after start_h and no later than end_h")
+        if self.follow_up_end_h is not None and not (
+            math.isfinite(self.follow_up_end_h) and self.follow_up_end_h >= self.end_h
+        ):
+            raise ValueError(f"{self.encounter_id}: follow_up_end_h must be finite and no earlier than end_h")
+        if self.event_h is not None and not self.start_h < self.event_h <= self.outcomes_known_until_h:
+            raise ValueError(f"{self.encounter_id}: event_h must be after start_h and no later than the end of follow-up")
         if any(not self.start_h <= p.at_h <= self.end_h for p in self.points):
             raise ValueError(f"{self.encounter_id}: a scored point lies outside the encounter")
+
+    @property
+    def outcomes_known_until_h(self) -> float:
+        return self.end_h if self.follow_up_end_h is None else self.follow_up_end_h
 
     @property
     def points_at_risk(self) -> tuple[ScoredPoint, ...]:
@@ -47,16 +58,24 @@ class Encounter:
 
     @property
     def days_at_risk(self) -> float:
-        stop = self.end_h if self.event_h is None else self.event_h
+        # An event after discharge adds no monitored time.
+        stop = self.end_h if self.event_h is None else min(self.event_h, self.end_h)
         return (stop - self.start_h) / 24
 
     def event_within(self, at_h: float, horizon_h: float) -> bool:
         return self.event_h is not None and 0 < self.event_h - at_h <= horizon_h + _EPS
 
+    def outcome_unknown(self, at_h: float, horizon_h: float) -> bool:
+        """True if follow-up stopped, with no event seen, before the horizon had passed."""
+        return self.event_h is None and self.outcomes_known_until_h - at_h < horizon_h - _EPS
+
 
 @dataclass(frozen=True)
 class BurdenRow:
-    """One threshold at one horizon. Ratios are None when the denominator is zero."""
+    """One threshold at one horizon. Ratios are None when the denominator is zero.
+
+    Every event is counted once: caught, below threshold, silenced or without a score.
+    """
 
     threshold: float
     horizon_h: float
@@ -64,9 +83,12 @@ class BurdenRow:
     patient_days: float
     alerts: int
     true_alerts: int
+    alerts_unresolved: int  # follow-up ended before the horizon, so true or false is unknown
     events: int
     events_caught: int
-    events_without_score: int  # events with no calculable score inside the horizon
+    events_below_threshold: int  # scored inside the horizon, but never at the threshold
+    events_silenced: int  # reached the threshold inside the horizon, but only while suppressed
+    events_without_score: int  # no calculable score inside the horizon
 
     @property
     def alerts_per_100_patient_days(self) -> float:
@@ -81,12 +103,19 @@ class BurdenRow:
         return wilson_interval(self.events_caught, self.events) if self.events else None
 
     @property
-    def ppv(self) -> Optional[float]:
-        return self.true_alerts / self.alerts if self.alerts else None
+    def ppv_range(self) -> Optional[tuple[float, float]]:
+        """PPV if every unresolved alert were false, then if every one were true."""
+        if not self.alerts:
+            return None
+        return self.true_alerts / self.alerts, (self.true_alerts + self.alerts_unresolved) / self.alerts
 
     @property
-    def number_needed_to_evaluate(self) -> Optional[float]:
-        return self.alerts / self.true_alerts if self.true_alerts else None
+    def number_needed_to_evaluate_range(self) -> Optional[tuple[float, float]]:
+        """1 / PPV at each end, lowest first. The upper end is infinite if no alert is known to be true."""
+        if self.ppv_range is None or self.ppv_range[1] == 0:
+            return None
+        low, high = self.ppv_range
+        return 1 / high, 1 / low if low else math.inf
 
 
 def wilson_interval(successes: int, total: int, z: float = _Z95) -> tuple[float, float]:
@@ -147,6 +176,21 @@ def alert_times(encounter: Encounter, threshold: float, refractory_h: float = 0.
     return fired
 
 
+def _event_result(encounter: Encounter, fired: Sequence[float], threshold: float, horizon_h: float) -> str:
+    """Whether the event was caught and, if not, the one reason why."""
+    if any(encounter.event_within(t, horizon_h) for t in fired):
+        return "caught"
+    in_horizon = [
+        p.score
+        for p in encounter.points_at_risk
+        if p.score is not None and encounter.event_within(p.at_h, horizon_h)
+    ]
+    if not in_horizon:
+        return "without_score"
+    # No alert fired in the horizon, so a score at the threshold there was suppressed.
+    return "silenced" if max(in_horizon) >= threshold else "below_threshold"
+
+
 def _checked(encounters: Iterable[Encounter], horizons_h: Sequence[float]) -> list[Encounter]:
     cohort = list(encounters)
     if not cohort:
@@ -177,23 +221,22 @@ def alert_burden(
     for threshold in thresholds:
         fired = {e.encounter_id: alert_times(e, threshold, refractory_h) for e in cohort}
         for horizon in horizons_h:
-            true_per_event = [
-                sum(e.event_within(t, horizon) for t in fired[e.encounter_id]) for e in with_event
-            ]
+            alerts = [(e, t) for e in cohort for t in fired[e.encounter_id]]
+            results = Counter(_event_result(e, fired[e.encounter_id], threshold, horizon) for e in with_event)
             rows.append(
                 BurdenRow(
                     threshold=threshold,
                     horizon_h=horizon,
                     encounters=len(cohort),
                     patient_days=patient_days,
-                    alerts=sum(len(times) for times in fired.values()),
-                    true_alerts=sum(true_per_event),
+                    alerts=len(alerts),
+                    true_alerts=sum(e.event_within(t, horizon) for e, t in alerts),
+                    alerts_unresolved=sum(e.outcome_unknown(t, horizon) for e, t in alerts),
                     events=len(with_event),
-                    events_caught=sum(1 for n in true_per_event if n),
-                    events_without_score=sum(
-                        not any(p.score is not None and e.event_within(p.at_h, horizon) for p in e.points_at_risk)
-                        for e in with_event
-                    ),
+                    events_caught=results["caught"],
+                    events_below_threshold=results["below_threshold"],
+                    events_silenced=results["silenced"],
+                    events_without_score=results["without_score"],
                 )
             )
     return rows
@@ -202,7 +245,10 @@ def alert_burden(
 def auroc_by_horizon(
     encounters: Iterable[Encounter], horizons_h: Sequence[float] = DEFAULT_HORIZONS_H
 ) -> dict[float, Optional[float]]:
-    """Observation-level AUROC per horizon. Unscored points are left out."""
+    """Observation-level AUROC per horizon. Unscored points are left out.
+
+    A point whose follow-up ended before the horizon is counted as event-free.
+    """
     cohort = _checked(encounters, horizons_h)
     return {
         horizon: auroc(
@@ -215,22 +261,45 @@ def auroc_by_horizon(
     }
 
 
+def _show_range(bounds: Optional[tuple[float, float]], digits: int) -> str:
+    if bounds is None:
+        return "n/a"
+    low, high = bounds
+    if low == high:
+        return f"{low:.{digits}f}"
+    return f">={low:.{digits}f}" if math.isinf(high) else f"{low:.{digits}f}-{high:.{digits}f}"
+
+
 def to_markdown(rows: Iterable[BurdenRow]) -> str:
     """Render rows as a Markdown table; undefined ratios are shown as n/a."""
-
-    def show(value: Optional[float], digits: int) -> str:
-        return "n/a" if value is None else f"{value:.{digits}f}"
-
-    lines = [
-        "| Threshold | Horizon (h) | Alerts / 100 patient-days | Sensitivity (95% CI) | PPV | NNE | Events caught | Events without a score |",
-        "|---|---|---|---|---|---|---|---|",
-    ]
+    header = (
+        "Threshold",
+        "Horizon (h)",
+        "Alerts / 100 patient-days",
+        "Alerts with unfinished follow-up",
+        "PPV",
+        "NNE",
+        "Sensitivity (95% CI)",
+        "Events caught",
+        "Missed: below threshold",
+        "Missed: silenced",
+        "Missed: no score",
+    )
+    lines = [f"| {' | '.join(header)} |", "|" + "---|" * len(header)]
     for r in rows:
         ci = r.sensitivity_ci95
-        sensitivity = "n/a" if ci is None else f"{r.sensitivity:.2f} ({ci[0]:.2f}-{ci[1]:.2f})"
-        lines.append(
-            f"| >={r.threshold:g} | {r.horizon_h:g} | {r.alerts_per_100_patient_days:.1f} | {sensitivity} "
-            f"| {show(r.ppv, 2)} | {show(r.number_needed_to_evaluate, 1)} "
-            f"| {r.events_caught}/{r.events} | {r.events_without_score} |"
+        cells = (
+            f">={r.threshold:g}",
+            f"{r.horizon_h:g}",
+            f"{r.alerts_per_100_patient_days:.1f}",
+            f"{r.alerts_unresolved}/{r.alerts}",
+            _show_range(r.ppv_range, 2),
+            _show_range(r.number_needed_to_evaluate_range, 1),
+            "n/a" if ci is None else f"{r.sensitivity:.2f} ({ci[0]:.2f}-{ci[1]:.2f})",
+            f"{r.events_caught}/{r.events}",
+            f"{r.events_below_threshold}",
+            f"{r.events_silenced}",
+            f"{r.events_without_score}",
         )
+        lines.append(f"| {' | '.join(cells)} |")
     return "\n".join(lines)

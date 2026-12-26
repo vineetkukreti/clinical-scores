@@ -39,11 +39,14 @@ print(to_markdown(alert_burden(cohort, thresholds=[2], horizons_h=[6, 24, 72])))
 
 Output:
 
-| Threshold | Horizon (h) | Alerts / 100 patient-days | Sensitivity (95% CI) | PPV | NNE | Events caught | Events without a score |
-|---|---|---|---|---|---|---|---|
-| >=2 | 6 | 87.8 | 1.00 (0.21-1.00) | 0.33 | 3.0 | 1/1 | 0 |
-| >=2 | 24 | 87.8 | 1.00 (0.21-1.00) | 0.67 | 1.5 | 1/1 | 0 |
-| >=2 | 72 | 87.8 | 1.00 (0.21-1.00) | 0.67 | 1.5 | 1/1 | 0 |
+| Threshold | Horizon (h) | Alerts / 100 patient-days | Alerts with unfinished follow-up | PPV | NNE | Sensitivity (95% CI) | Events caught | Missed: below threshold | Missed: silenced | Missed: no score |
+|---|---|---|---|---|---|---|---|---|---|---|
+| >=2 | 6 | 87.8 | 0/3 | 0.33 | 3.0 | 1.00 (0.21-1.00) | 1/1 | 0 | 0 | 0 |
+| >=2 | 24 | 87.8 | 0/3 | 0.67 | 1.5 | 1.00 (0.21-1.00) | 1/1 | 0 | 0 | 0 |
+| >=2 | 72 | 87.8 | 1/3 | 0.67-1.00 | 1.0-1.5 | 1.00 (0.21-1.00) | 1/1 | 0 | 0 | 0 |
+
+At 72 hours one of the three alerts is unresolved: `syn-2` left 47 hours after it, so
+whether an event followed within 72 hours is unknown.
 
 ## Definitions
 
@@ -51,14 +54,30 @@ Output:
 |------|----------------------|
 | Alert | A calculated score at or above the threshold, before the event. With `refractory_h`, repeats are suppressed until that long after the last alert that fired. |
 | Horizon | An alert is true if the event follows within the horizon, boundary included. The defaults are 6, 24 and 72 hours. |
-| Patient-days | Time from encounter start to the event, or to encounter end if there was no event. |
+| Patient-days | Time from encounter start to the event or to encounter end, whichever is first. |
 | Sensitivity | Events with at least one true alert, divided by all events. The interval is the 95% Wilson score interval. |
-| PPV | True alerts divided by all alerts. It is counted per alert, not per patient. |
-| NNE | Number needed to evaluate: alerts per true alert (1 / PPV). |
-| Events without a score | Events with no calculable score inside the horizon. They stay in the sensitivity denominator as missed events. |
+| Alerts with unfinished follow-up | Alerts with no event seen, where follow-up ended before the horizon had passed. Whether they were true is unknown. |
+| PPV | True alerts divided by all alerts, counted per alert, not per patient. If follow-up is unfinished it is a range: first with every unknown alert false, then with every one true. |
+| NNE | Number needed to evaluate: alerts per true alert (1 / PPV), as a range when PPV is one. `>=` means no alert is known to be true, so there is no upper limit. |
+| Missed: below threshold | Events with a score inside the horizon, but none at the threshold. |
+| Missed: silenced | Events with a score at the threshold inside the horizon, where `refractory_h` suppressed the alert because of one that fired before the horizon. |
+| Missed: no score | Events with no calculable score inside the horizon. |
 | AUROC | `auroc_by_horizon`: calculated per scored observation, with ties counted as one half. |
 
-Ratios with a zero denominator are `None` (`n/a` in the table), never zero.
+Ratios with a zero denominator are `None` (`n/a` in the table), never zero. The three
+"missed" columns add up to all missed events, and all of them stay in the sensitivity
+denominator.
+
+## Follow-up after the encounter
+
+By default, outcomes are taken as known only until `end_h`. If they were also
+collected after discharge, set `follow_up_end_h` on the `Encounter`; `event_h` may then
+be later than `end_h`. Set it only if an event in that period would have been
+recorded. Time after `end_h` adds no patient-days, and scores there are refused.
+
+The PPV range is not a confidence interval. It covers only the unknown outcomes, not
+sampling error, and assumes nothing about why follow-up ended. A wide range
+means the data cannot answer the question at that horizon.
 
 ## Preventing leakage
 
@@ -78,14 +97,18 @@ Ratios with a zero denominator are `None` (`n/a` in the table), never zero.
 ## Limitations
 
 - One event per encounter. Follow-up stops at the first event.
-- An encounter that ends without an event counts as event-free, even if it ended
-  inside the horizon. Events after discharge or transfer are not seen.
+- Sensitivity covers only the events that were seen. Events after follow-up ended are
+  missing from it, and the table cannot show how many there were.
+- An event long after discharge usually has no score inside a short horizon. It counts
+  as missed with no score, which lowers sensitivity.
+- `auroc_by_horizon` still counts a score with unfinished follow-up as event-free, so
+  it can be wrong in either direction when many stays are shorter than the horizon.
 - Observations from one patient are correlated, and sicker patients are observed
   more often. AUROC and PPV weight those patients more heavily, so no confidence
   interval is given for them. Bootstrapping by patient would be needed.
 - The sensitivity interval assumes independent encounters.
-- A refractory period can suppress an alert inside the horizon because an earlier
-  one fired outside it. That event then counts as missed.
+- A silenced event still counts as missed, although staff had an alert earlier than the
+  horizon.
 - Calibration, subgroup analysis and external validation are not covered.
 - Figures from different studies are comparable only if they share the outcome,
   horizon, observation schedule and suppression rule.
