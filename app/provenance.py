@@ -17,7 +17,7 @@ PROVENANCE: dict[str, dict] = {
         ],
     },
     "curb65": {
-        "version": "1.0.0",
+        "version": "1.1.0",
         "citations": [
             {"text": "Lim WS et al. Thorax 2003;58(5):377-82", "doi": "10.1136/thorax.58.5.377", "pmid": "12728155"},
         ],

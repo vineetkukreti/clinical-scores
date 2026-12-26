@@ -92,6 +92,8 @@ See [docs/score-ranges.md](docs/score-ranges.md).
 
 Thresholds and sources for each score are in [docs/scores.md](docs/scores.md).
 
+CURB-65 is refused (HTTP 422) if systolic is not higher than diastolic, for example if the two were swapped.
+
 Validation errors list the field and the problem but do not repeat the submitted value.
 
 ### NEWS2

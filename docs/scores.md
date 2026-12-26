@@ -29,6 +29,10 @@ One point for each criterion, 0 to 5.
 
 Tiers: 0-1 low, 2 moderate, 3-5 high.
 
+- Systolic must be higher than diastolic. If it is equal or lower, as when the two are typed the wrong way round,
+  no score is given: `InvalidInputError` in Python, HTTP 422 from the API. The values are never swapped, because either
+  could be the mistake. This is an input check of this project, not part of the published rule. It cannot find a wrong pair
+  that is still in the right order. Rule version 1.0.0 scored such pairs; 1.1.0 refuses them.
 - Urea is in mmol/L. A blood urea nitrogen value in mg/dL must be converted first.
 - Source: Lim WS et al. Thorax 2003;58(5):377-82. DOI [10.1136/thorax.58.5.377](https://doi.org/10.1136/thorax.58.5.377), PMID 12728155.
 

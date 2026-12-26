@@ -13,8 +13,8 @@ CURB65_VALUES = {
     "confusion": (False, True),
     "urea_mmol_l": (0, 7, 7.1, 100),
     "resp_rate": (0, 29, 30, 100),
-    "sbp": (30, 89, 90, 300),
-    "dbp": (10, 60, 61, 200),
+    "sbp": (30, 89, 89.9, 90, 300),
+    "dbp": (10, 60, 61, 89, 90, 200),
     "age": (0, 64, 65, 130),
 }
 QSOFA_VALUES = {
@@ -53,6 +53,11 @@ def client(monkeypatch):
         ({**NORMAL_CURB65, "sbp": 89, "dbp": None}, 1, 1, ["low"]),
         # Both pressures missing are one criterion, so at most 1 point.
         ({**NORMAL_CURB65, "sbp": None, "dbp": None}, 0, 1, ["low"]),
+        # Systolic missing: it must be above diastolic, so below 90 is possible at 89 but not at 90.
+        ({**NORMAL_CURB65, "sbp": None, "dbp": 89}, 0, 1, ["low"]),
+        ({**NORMAL_CURB65, "sbp": None, "dbp": 90}, 0, 0, ["low"]),
+        # That settles the tier: age and urea give 2, and no third point is possible.
+        ({**NORMAL_CURB65, "sbp": None, "dbp": 90, "age": 65, "urea_mmol_l": 7.1}, 2, 2, ["moderate"]),
     ],
 )
 def test_curb65_reference_vectors(known, lowest, highest, tiers):
@@ -83,7 +88,9 @@ def test_qsofa_reference_vectors(known, lowest, highest, tiers):
 def test_range_equals_every_outcome_the_missing_inputs_allow(score, score_range, values):
     """For every subset of missing inputs, compare with brute force over all cut-offs."""
     names = list(values)
-    outcomes = {combo: score(**dict(zip(names, combo))) for combo in product(*values.values())}
+    combos = [dict(zip(names, combo)) for combo in product(*values.values())]
+    possible = [c for c in combos if "dbp" not in c or c["sbp"] > c["dbp"]]
+    outcomes = {tuple(c.values()): score(**c) for c in possible}
     for size in range(len(names) + 1):
         for missing in combinations(names, size):
             known = [i for i, name in enumerate(names) if name not in missing]
@@ -99,6 +106,15 @@ def test_range_equals_every_outcome_the_missing_inputs_allow(score, score_range,
                 for name, met in result["criteria"].items():
                     seen = {outcome["criteria"][name] for outcome in group}
                     assert met == (seen.pop() if len(seen) == 1 else None)
+
+
+@pytest.mark.parametrize("sbp, dbp", [(70, 120), (80, 80)])
+def test_impossible_blood_pressure_is_an_error_even_when_other_inputs_are_missing(client, sbp, dbp):
+    with pytest.raises(ValueError, match="sbp: must be higher than dbp"):
+        ranges.curb65_range(sbp=sbp, dbp=dbp)
+    response = client.post("/api/curb65/range", json={"sbp": sbp, "dbp": dbp})
+    assert response.status_code == 422
+    assert "sbp" in response.json()["detail"] and "dbp" in response.json()["detail"]
 
 
 def test_tier_and_hint_are_withheld_until_settled():

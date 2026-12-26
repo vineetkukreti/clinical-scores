@@ -119,7 +119,11 @@ class QsofaRangeIn(RangeIn):
 
 @app.post("/api/curb65/range", dependencies=[Depends(require_api_key)])
 def post_curb65_range(body: Curb65RangeIn):
-    return {**ranges.curb65_range(**body.model_dump()), "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
+    try:
+        result = ranges.curb65_range(**body.model_dump())
+    except ValueError as exc:  # systolic not above diastolic
+        raise HTTPException(422, str(exc)) from exc
+    return {**result, "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/qsofa/range", dependencies=[Depends(require_api_key)])
@@ -139,7 +143,11 @@ def health():
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
 def post_curb65(body: Curb65In):
-    return {**scores.curb65(**body.model_dump()), "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
+    try:
+        result = scores.curb65(**body.model_dump())
+    except ValueError as exc:  # systolic not above diastolic
+        raise HTTPException(422, str(exc)) from exc
+    return {**result, "provenance": provenance("curb65"), "disclaimer": DISCLAIMER}
 
 
 @app.post("/api/qsofa", dependencies=[Depends(require_api_key)])

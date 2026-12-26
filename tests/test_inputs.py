@@ -70,3 +70,25 @@ def test_validation_error_does_not_echo_submitted_values(monkeypatch):
     assert r.status_code == 422
     assert r.json()["detail"][0]["loc"] == ["body", "weight_kg"]
     assert "98765" not in r.text
+
+
+# --- blood pressure pairs ------------------------------------------------------
+
+
+@pytest.mark.parametrize("sbp, dbp", [(70, 120), (80, 120), (80, 80), (80, 80.1)])
+def test_systolic_not_above_diastolic_is_refused_naming_both(monkeypatch, sbp, dbp):
+    body = {**VALID["curb65"], "sbp": sbp, "dbp": dbp}
+    with pytest.raises(InvalidInputError, match="sbp: must be higher than dbp") as err:
+        scores.curb65(**body)
+    assert err.value.field == "sbp"
+    monkeypatch.setattr(main, "API_KEY", None)
+    r = TestClient(main.app).post("/api/curb65", json=body)
+    assert r.status_code == 422
+    assert r.json() == {"detail": str(err.value)}
+    assert str(sbp) not in r.text and str(dbp) not in r.text  # submitted values are not repeated
+
+
+@pytest.mark.parametrize("sbp, dbp, low", [(80.1, 80, True), (91, 90, False), (300, 10, True)])
+def test_a_narrow_or_wide_pulse_pressure_is_still_scored(sbp, dbp, low):
+    out = scores.curb65(**{**VALID["curb65"], "sbp": sbp, "dbp": dbp})
+    assert out["criteria"]["low_blood_pressure"] is low

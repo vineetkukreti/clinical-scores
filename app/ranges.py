@@ -8,6 +8,8 @@ Each missing input is tried at both ends of its accepted range and passed to the
 published rule in `app/scores.py`, so no threshold is repeated here. Two ends are
 enough only because every CURB-65 and qSOFA criterion has a single cut-off. A score
 with bands on both sides of normal (NEWS2, MEWS) would need a value in every band.
+
+Systolic is always above diastolic, so a known pressure narrows the range of a missing one.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from numbers import Real
 from typing import Callable, Optional
 
 from . import scores
+from .inputs import pressures_possible
 
 # Accepted range of each measurement. Matches the request models in app/main.py (tested).
 LIMITS = {
@@ -43,20 +46,29 @@ def _check(name: str, value: object) -> None:
         raise ValueError(f"{name}: must be between {low} and {high}")
 
 
+def _ends(name: str, inputs: dict) -> tuple:
+    """The lowest and highest value a missing input can have, given the known ones."""
+    if name in FINDINGS:
+        return False, True
+    low, high = LIMITS[name]
+    if name == "sbp" and inputs.get("dbp") is not None:
+        low = max(low, math.nextafter(inputs["dbp"], math.inf))
+    if name == "dbp" and inputs["sbp"] is not None:
+        high = min(high, math.nextafter(inputs["sbp"], -math.inf))
+    return low, high
+
+
 def _score_range(score: Callable[..., dict], inputs: dict) -> dict:
     missing = [name for name, value in inputs.items() if value is None]
     for name, value in inputs.items():
         if value is not None:
             _check(name, value)
 
-    options = [
-        ((False, True) if name in FINDINGS else LIMITS[name]) if value is None else (value,)
-        for name, value in inputs.items()
-    ]
-    results = sorted(
-        (score(**dict(zip(inputs, values))) for values in product(*options)),
-        key=lambda result: result["score"],
-    )
+    options = [_ends(name, inputs) if value is None else (value,) for name, value in inputs.items()]
+    candidates = [dict(zip(inputs, values)) for values in product(*options)]
+    if "dbp" in missing:  # with both pressures missing, lowest systolic and highest diastolic cannot be a pair
+        candidates = [c for c in candidates if pressures_possible(c["sbp"], c["dbp"])]
+    results = sorted((score(**candidate) for candidate in candidates), key=lambda result: result["score"])
     lowest, highest = results[0], results[-1]
     tiers = list(dict.fromkeys(result["tier"] for result in results))
     settled = len(tiers) == 1

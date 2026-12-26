@@ -61,9 +61,10 @@ The score is 1 or 2, and urea decides between two tiers.
 ## Behaviour to know about
 
 - **Low blood pressure uses two inputs.** Systolic below 90 *or* diastolic 60 or below meets the criterion, so
-  one low value settles it. One normal value does not: the other could still be low.
-- **Inputs are treated as independent.** With diastolic 95 and no systolic, systolic below 90 is still counted
-  as possible although it could not be a real reading. The range can therefore be too wide, never too narrow.
+  one low value settles it. One normal value usually does not: the other could still be low.
+- **Systolic must be above diastolic.** If both are given and it is not, the request is rejected. If one is
+  missing, only values that fit the other count: with diastolic 95, systolic below 90 is not possible, so low blood
+  pressure is `false`. All other inputs are treated as independent.
 - **Invalid is not the same as missing.** NaN, out-of-range numbers, strings, `true` as a number and unknown field names are
   rejected (HTTP 422; `ValueError` or `TypeError` in Python). Send `null` or leave the field out.
 - **CURB-65 and qSOFA only.** Each of their criteria has one cut-off, so trying both ends of a missing input's range

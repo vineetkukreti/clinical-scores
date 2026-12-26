@@ -563,6 +563,31 @@ def test_as_of_and_max_age_are_mandatory_and_checked():
         qsofa(max_age={"resp_rate": HOUR, "sbp": HOUR})
 
 
+# --- blood pressure pairs ------------------------------------------------------
+
+
+def curb_pressures(*pressures):
+    return fhir.curb65_from_bundle(
+        bundle(patient(), vital("resp_rate", 18), obs("22664-7", 5, "mmol/L"), *pressures),
+        as_of=AS_OF,
+        max_age=MAX_AGE,
+        confusion=fhir.Reading(False, AS_OF, "clinician entry"),
+    )
+
+
+@pytest.mark.parametrize("sbp, dbp", [(70, 120), (80, 80)])
+def test_systolic_not_above_diastolic_gives_no_score_and_names_both(sbp, dbp):
+    older = [vital("sbp", 120, 30), vital("dbp", 80, 30)]  # valid, but must not hide the newest pair
+    out = curb_pressures(vital("sbp", sbp), vital("dbp", dbp), *older)
+    assert missing(out) == {"sbp": "sbp_not_above_dbp", "dbp": "sbp_not_above_dbp"}
+
+
+def test_one_missing_pressure_keeps_its_own_reason():
+    assert missing(curb_pressures(vital("sbp", 70))) == {"dbp": "not_found"}
+    assert missing(curb_pressures(vital("dbp", 120))) == {"sbp": "not_found"}
+    assert missing(curb_pressures(vital("sbp", 81), vital("dbp", 80))) == {}
+
+
 # --- consistency with the HTTP API ---------------------------------------------
 
 

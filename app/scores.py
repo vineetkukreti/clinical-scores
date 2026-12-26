@@ -6,7 +6,7 @@ Thresholds and citations are documented in docs/scores.md.
 
 from __future__ import annotations
 
-from .inputs import exact, flag, number
+from .inputs import InvalidInputError, exact, flag, number, pressures_possible
 
 
 def curb65(
@@ -20,12 +20,17 @@ def curb65(
     """CURB-65 pneumonia severity (Lim et al., Thorax 2003).
 
     https://doi.org/10.1136/thorax.58.5.377
+
+    Raises InvalidInputError if systolic is not above diastolic. The values are never swapped,
+    because which of the two was mistyped is not known.
     """
     confusion = flag("confusion", confusion)
     urea_mmol_l = number("urea_mmol_l", urea_mmol_l)
     resp_rate = number("resp_rate", resp_rate)
     sbp = number("sbp", sbp)
     dbp = number("dbp", dbp)
+    if not pressures_possible(sbp, dbp):
+        raise InvalidInputError("sbp", "must be higher than dbp; check both values, they may have been swapped")
     age = number("age", age)
     criteria = {
         "confusion": confusion,

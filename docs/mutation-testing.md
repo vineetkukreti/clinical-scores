@@ -69,7 +69,12 @@ This check had not revealed the errors fixed that day: a BMI or a converted urea
 wrong side, a reading could be dated wrongly when clocks go back, and a `Group` could be taken for a patient. The
 code was wrong there and no test asked, which a check that only adds errors to the code cannot show.
 
-### First run, score rules only (same day)
+### Rerun after the blood pressure check (26 December 2026)
+
+CURB-65 40 of 40, `inputs` 32 of 32, `ranges` 81 of 81 and `fhir` 461 of 461 are caught. The other targets were not rerun,
+because their code did not change.
+
+### First run, score rules only (25 December 2026)
 
 The eight errors that 625 passing tests had missed, each now covered by a test:
 

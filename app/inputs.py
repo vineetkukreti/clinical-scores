@@ -36,6 +36,14 @@ def number(field: str, value: object, *, allow_zero: bool = True) -> float:
     return result
 
 
+def pressures_possible(sbp: float, dbp: float) -> bool:
+    """Whether two pressures can be one reading: systolic is the peak and diastolic the trough.
+
+    Only an impossible pair is refused. A narrow or wide gap can be real, so it is not judged here.
+    """
+    return sbp > dbp
+
+
 def exact(value: float) -> Fraction:
     """Return the decimal number that a finite float was written as, e.g. 1.1 as 11/10.
 

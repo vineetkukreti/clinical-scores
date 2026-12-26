@@ -27,7 +27,7 @@ out = qsofa_from_bundle(
 | `issues` | each observation that was skipped, with a reason, even if the score is complete |
 
 `missing` reasons are `not_found`, `stale`, `unusable` and `conflicting`, plus `between_chart_bands` and
-`under_16` for NEWS2. No partial
+`under_16` for NEWS2 and `sbp_not_above_dbp` for CURB-65. No partial
 score is given, even when the available inputs would already be enough for a positive one.
 
 `max_age` has no default because the acceptable age of a reading is a local clinical decision.
@@ -107,6 +107,10 @@ both on one Observation is accepted. But 2708-6 alone can also be a blood gas re
 **Values between chart bands**, such as SpO2 91.6%, give `between_chart_bands`, as explained in
 [news2.md](news2.md). An older reading is not used instead, because that would hide a genuine newer one.
 Fahrenheit is not accepted for the same reason: 101 °F is 38.33 °C, and the chart has no rounding rule.
+
+**Blood pressure.** If the systolic chosen for CURB-65 is not above the diastolic, both get `sbp_not_above_dbp`. An
+older pair is not used instead. The two can come from different times, for example when the newest panel has only one
+usable value, so this reason does not always mean a typing error.
 
 **Age.** NEWS2 is not for people under 16. If `Patient.birthDate` shows this, or is present but unusable, there
 is no score. Without a birth date the caller must check. Pregnancy is never checked.

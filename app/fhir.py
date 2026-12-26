@@ -21,7 +21,7 @@ from numbers import Real
 from typing import Any, Optional
 
 from . import scores
-from .inputs import exact
+from .inputs import exact, pressures_possible
 
 LOINC = "http://loinc.org"
 SNOMED = "http://snomed.info/sct"
@@ -461,12 +461,18 @@ def curb65_from_bundle(
 
     Confusion is defined by a mental test score or disorientation, not by GCS, so it
     is never inferred: pass it as a `Reading`, or the score is incomplete.
+    It is also incomplete if the chosen systolic is not above the chosen diastolic.
     `max_age` needs resp_rate, sbp, dbp, urea_mmol_l and confusion.
     """
     names = ("resp_rate", "sbp", "dbp", "urea_mmol_l")
     _check_max_age(max_age, (*names, "confusion"))
     chart = _Chart(bundle, as_of)
     found: dict[str, dict | str] = {name: chart.latest(name, max_age[name]) for name in names}
+    sbp, dbp = found["sbp"], found["dbp"]
+    if isinstance(sbp, dict) and isinstance(dbp, dict) and not pressures_possible(sbp["value"], dbp["value"]):
+        # Both are named, because which one is wrong is not known. As with a value between chart
+        # bands, an older pair is not used instead: that would hide the newest reading.
+        found["sbp"] = found["dbp"] = "sbp_not_above_dbp"
     found["age"] = chart.age()
     found["confusion"] = _reading(confusion, as_of, max_age["confusion"])
     return _finish(chart, found, lambda v: scores.curb65(**v))
