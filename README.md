@@ -74,3 +74,21 @@ pytest
 ## Status
 
 Educational demo (v0.1.0).
+
+## MCP server and evaluation
+
+A stateless, read-only Model Context Protocol (MCP) server over stdio exposes one tool per score (`score_curb65`, `score_qsofa`, `score_bmi`) backed directly by `app/scores.py`. Missing inputs, unknown fields, non-finite numbers, type mismatches, and out-of-range values are refused unchanged (`isError: true`).
+
+```bash
+python -m app.mcp_server
+```
+
+`evals/cases.json` contains 50 synthetic vignettes (30 scorable including boundary cases, 13 missing-input cases, and 7 out-of-range refusal cases) and `evals/mcp_eval.py` compares text-only scoring against MCP tool calling while counting **wrong scores**, **made-up missing values**, and **ignored refusals** separately:
+
+```bash
+# Offline self-check (no paid API calls; verifies all 50 cases against the MCP server)
+python -m evals.mcp_eval
+
+# Opt-in live comparison against an OpenAI-compatible Chat Completions endpoint
+OPENAI_API_KEY=... python -m evals.mcp_eval --live --model gpt-4o-mini
+```
