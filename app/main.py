@@ -31,7 +31,15 @@ def require_api_key(x_api_key: Optional[str] = Header(None)) -> None:
         raise HTTPException(401, "Invalid or missing X-API-Key")
 
 
-class Curb65In(BaseModel):
+class ScoreIn(BaseModel, extra="forbid"):
+    """Base for every score request. Unknown fields are refused, not ignored.
+
+    An ignored field is information the caller believes was used. A BMI request with
+    `units: "imperial"` would otherwise be scored as kilograms with no warning.
+    """
+
+
+class Curb65In(ScoreIn):
     confusion: bool
     urea_mmol_l: float = Field(..., ge=0, le=100)
     resp_rate: float = Field(..., ge=0, le=100)
@@ -40,13 +48,13 @@ class Curb65In(BaseModel):
     age: float = Field(..., ge=0, le=130)
 
 
-class QsofaIn(BaseModel):
+class QsofaIn(ScoreIn):
     resp_rate: float = Field(..., ge=0, le=100)
     altered_mentation: bool
     sbp: float = Field(..., ge=30, le=300)
 
 
-class BmiIn(BaseModel):
+class BmiIn(ScoreIn):
     weight_kg: float = Field(..., gt=0, le=500)
     height_cm: float = Field(..., ge=30, le=250)
 

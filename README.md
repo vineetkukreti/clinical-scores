@@ -9,7 +9,7 @@ A small, stateless FastAPI service and web page for calculating published bedsid
 - **CURB-65** pneumonia severity score (Lim et al., Thorax 2003) with per-criterion breakdown and risk tier
 - **qSOFA** sepsis screen (Singer et al., JAMA 2016)
 - **BMI** with WHO adult categories
-- Input validation with Pydantic range checks
+- Input validation with Pydantic range checks; fields the API does not know are refused, not ignored
 - Optional API key protection (`X-API-Key` header) for `POST /api/*`
 - Stores nothing; scoring functions are pure (`app/scores.py`)
 - Single-page HTML UI served at `/`
@@ -26,7 +26,8 @@ app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
   static/        # index.html UI
-tests/test_api.py
+tests/
+CHANGELOG.md
 Dockerfile
 requirements.txt
 ```
@@ -63,6 +64,13 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
+
+A field that is not in the table is refused with a 422 that names it, and no score is given. This catches misspelt names
+and settings the API does not have. For example, `units: "imperial"` on `/api/bmi` is an error, because weight is always
+read as kilograms. Only the JSON body is checked: query parameters such as `?units=imperial` are still ignored.
+
+Request models inherit from `ScoreIn` in `app/main.py`, which applies this rule. See [CHANGELOG.md](CHANGELOG.md) if your
+client sends extra fields today.
 
 ## Tests
 
