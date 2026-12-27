@@ -16,7 +16,7 @@
   h2 { font-size:1.1rem; margin:0 0 12px }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px }
   label { display:block; font-size:.85rem; color:var(--muted) }
-  input[type=number], input[type=password] { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
+  input[type=number], input[type=password], select { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
   .check { display:flex; gap:8px; align-items:center; color:var(--ink) }
   button { margin-top:14px; padding:9px 18px; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; cursor:pointer }
   .out { margin-top:14px; padding:10px 12px; border-left:4px solid var(--line); background:var(--bg); border-radius:4px; min-height:1.5em }
@@ -36,13 +36,19 @@
     <h2>CURB-65 (pneumonia severity)</h2>
     <div class="grid">
       <label>Age (years)<input id="c_age" type="number" value="70"></label>
-      <label>Urea (mmol/L)<input id="c_urea" type="number" step="0.1" value="8"></label>
+      <label>Urea or BUN<input id="c_urea" type="number" step="any" min="0"></label>
+      <label>Unit on the lab report<select id="c_urea_unit">
+        <option value="">Choose…</option>
+        <option value="urea_mmol_l">Urea, mmol/L</option>
+        <option value="urea_mg_dl">Urea, mg/dL</option>
+        <option value="bun_mg_dl">Urea nitrogen (BUN), mg/dL</option>
+      </select></label>
       <label>Resp. rate (/min)<input id="c_rr" type="number" value="24"></label>
       <label>Systolic BP<input id="c_sbp" type="number" value="95"></label>
       <label>Diastolic BP<input id="c_dbp" type="number" value="58"></label>
       <label class="check"><input id="c_conf" type="checkbox"> New confusion</label>
     </div>
-    <button onclick="run('curb65', {confusion:v('c_conf'), urea_mmol_l:n('c_urea'), resp_rate:n('c_rr'), sbp:n('c_sbp'), dbp:n('c_dbp'), age:n('c_age')}, 'o1')">Calculate</button>
+    <button onclick="runCurb65()">Calculate</button>
     <div id="o1" class="out"></div>
   </section>
 
@@ -70,6 +76,18 @@
 <script>
   const n = id => parseFloat(document.getElementById(id).value);
   const v = id => document.getElementById(id).checked;
+  // The unit has no default: the same number is a normal BUN in mg/dL and a raised urea in mmol/L.
+  function runCurb65() {
+    const unit = document.getElementById('c_urea_unit').value;
+    if (!unit || Number.isNaN(n('c_urea'))) {
+      const out = document.getElementById('o1');
+      out.className = 'out'; out.textContent = 'Enter the urea or BUN value and choose the unit shown on the lab report.';
+      return;
+    }
+    run('curb65', {confusion:v('c_conf'), [unit]:n('c_urea'), resp_rate:n('c_rr'), sbp:n('c_sbp'), dbp:n('c_dbp'), age:n('c_age')}, 'o1');
+  }
+  const ureaUsed = u => ' Scored with ' + u.analyte + ' ' + u.value + ' ' + u.unit
+    + (u.unit === 'mmol/L' ? '.' : ' = ' + Number(u.used_mmol_l.toFixed(4)) + ' mmol/L urea.');
   async function run(kind, body, outId) {
     const out = document.getElementById(outId);
     out.className = 'out'; out.textContent = 'Calculating...';
@@ -84,7 +102,7 @@
       out.className = 'out ' + (data.tier || '');
       out.textContent = kind === 'bmi'
         ? 'BMI ' + data.bmi + ' (' + data.category + ')'
-        : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
+        : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint + (data.urea ? '.' + ureaUsed(data.urea) : '');
     } catch (e) { out.textContent = 'Request failed.'; }
   }
 </script>
