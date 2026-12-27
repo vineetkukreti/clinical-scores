@@ -64,6 +64,12 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
 
+### Adult BMI
+
+The [WHO formula and adult cutoffs](https://www.who.int/data/nutrition/nlis/info/malnutrition-in-women) use weight in kilograms divided by squared height in metres. The API converts centimetres to metres and classifies the unrounded result as underweight below 18.5, normal from 18.5 to below 25, overweight from 25 to below 30, and obese from 30 onward.
+
+Only the returned `bmi` is rounded to one decimal place. For example, 60.06 kg at 155 cm gives a BMI just below 25, so the API returns `25.0` with category `normal`. Use the returned `category` instead of recalculating it from the display value.
+
 ## Tests
 
 ```bash
