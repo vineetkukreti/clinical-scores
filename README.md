@@ -6,7 +6,8 @@ A small, stateless FastAPI service and web page for calculating published bedsid
 
 ## Features
 
-- **CURB-65** pneumonia severity score (Lim et al., Thorax 2003) with per-criterion breakdown and risk tier
+- **CURB-65** pneumonia severity score (Lim et al., Thorax 2003) with per-criterion breakdown and risk tier.
+  Takes urea in mmol/L, urea in mg/dL or BUN in mg/dL, and reports the value it scored ([urea units](docs/urea-units.md))
 - **qSOFA** sepsis screen (Singer et al., JAMA 2016)
 - **BMI** with WHO adult categories
 - Input validation with Pydantic range checks
@@ -25,8 +26,10 @@ Python 3.12, FastAPI, Uvicorn, Pydantic v2, pytest, Docker.
 app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
+  units.py       # Urea and BUN conversion to mmol/L
   static/        # index.html UI
-tests/test_api.py
+docs/urea-units.md
+tests/
 Dockerfile
 requirements.txt
 ```
@@ -60,7 +63,7 @@ docker run -p 8000:8000 clinical-scores
 | Method | Path | Body |
 |--------|------|------|
 | GET  | `/health` | — |
-| POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
+| POST | `/api/curb65` | `confusion`, one of `urea_mmol_l` / `urea_mg_dl` / `bun_mg_dl`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
 
