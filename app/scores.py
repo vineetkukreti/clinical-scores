@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 
 def curb65(
     confusion: bool,
@@ -49,7 +51,9 @@ def qsofa(resp_rate: float, altered_mentation: bool, sbp: float) -> dict:
 
 def bmi(weight_kg: float, height_cm: float) -> dict:
     """Body mass index with WHO adult categories."""
-    value = weight_kg / (height_cm / 100) ** 2
+    # Preserve decimal cutoffs when converting centimetres and squaring.
+    height_m = Fraction(str(height_cm)) / 100
+    value = Fraction(str(weight_kg)) / height_m**2
     if value < 18.5:
         category = "underweight"
     elif value < 25:
@@ -58,4 +62,4 @@ def bmi(weight_kg: float, height_cm: float) -> dict:
         category = "overweight"
     else:
         category = "obese"
-    return {"bmi": round(value, 1), "category": category}
+    return {"bmi": float(round(value, 1)), "category": category}
