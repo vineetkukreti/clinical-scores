@@ -9,9 +9,10 @@ from __future__ import annotations
 import hmac
 import os
 from pathlib import Path
-from typing import Optional
+from collections.abc import Awaitable, Callable
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.routing import APIRoute
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -26,9 +27,25 @@ app = FastAPI(title="Clinical Scores", version="0.1.0", docs_url=None, redoc_url
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
-def require_api_key(x_api_key: Optional[str] = Header(None)) -> None:
-    if API_KEY and not hmac.compare_digest(x_api_key or "", API_KEY):
-        raise HTTPException(401, "Invalid or missing X-API-Key")
+class ScoreRoute(APIRoute):
+    """Authenticate before FastAPI reads or decodes the request body."""
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+
+        async def authenticated(request: Request) -> Response:
+            if API_KEY:
+                keys = request.headers.getlist("x-api-key")
+                if len(keys) != 1 or not keys[0].isascii() or not hmac.compare_digest(
+                    keys[0].encode(), API_KEY.encode()
+                ):
+                    raise HTTPException(401, "Invalid or missing X-API-Key")
+            return await handle(request)
+
+        return authenticated
+
+
+api = APIRouter(prefix="/api", route_class=ScoreRoute)
 
 
 class Curb65In(BaseModel):
@@ -61,16 +78,19 @@ def health():
     return {"status": "ok", "scores": ["curb65", "qsofa", "bmi"], "auth_required": bool(API_KEY)}
 
 
-@app.post("/api/curb65", dependencies=[Depends(require_api_key)])
+@api.post("/curb65")
 def post_curb65(body: Curb65In):
     return {**scores.curb65(**body.model_dump()), "disclaimer": DISCLAIMER}
 
 
-@app.post("/api/qsofa", dependencies=[Depends(require_api_key)])
+@api.post("/qsofa")
 def post_qsofa(body: QsofaIn):
     return {**scores.qsofa(**body.model_dump()), "disclaimer": DISCLAIMER}
 
 
-@app.post("/api/bmi", dependencies=[Depends(require_api_key)])
+@api.post("/bmi")
 def post_bmi(body: BmiIn):
     return {**scores.bmi(**body.model_dump()), "disclaimer": DISCLAIMER}
+
+
+app.include_router(api)
