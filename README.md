@@ -64,6 +64,8 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
 
+Request validation failures return HTTP 422. Each entry in `detail` gives the location (`loc`), error code (`type`) and message (`msg`). The API omits the rejected input and validation context so a missing field does not echo the submitted record.
+
 ## Tests
 
 ```bash

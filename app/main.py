@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -24,6 +25,17 @@ DISCLAIMER = "Educational demo only. Not a medical device. Clinician judgement p
 
 app = FastAPI(title="Clinical Scores", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request, exc: RequestValidationError):
+    # For missing fields, FastAPI's "input" can contain the entire record.
+    # These flat models only need the declared field or JSON offset and reason.
+    detail = [
+        {key: error[key] for key in ("loc", "type", "msg")}
+        for error in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
 
 
 def require_api_key(x_api_key: Optional[str] = Header(None)) -> None:
