@@ -57,6 +57,8 @@ docker run -p 8000:8000 clinical-scores
 
 ## API
 
+Send each observation once per JSON object. Repeated field names return HTTP 422 even when the values agree. For example, a qSOFA request containing both `"sbp": 99` and `"sbp": 120` produces no score in either order.
+
 | Method | Path | Body |
 |--------|------|------|
 | GET  | `/health` | — |
