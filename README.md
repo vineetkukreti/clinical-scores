@@ -7,7 +7,7 @@ A small, stateless FastAPI service and web page for calculating published bedsid
 ## Features
 
 - **CURB-65** pneumonia severity score (Lim et al., Thorax 2003) with per-criterion breakdown and risk tier
-- **qSOFA** sepsis screen (Singer et al., JAMA 2016)
+- **qSOFA** risk score ([Singer et al., JAMA 2016](https://doi.org/10.1001/jama.2016.0287))
 - **BMI** with WHO adult categories
 - Input validation with Pydantic range checks
 - Optional API key protection (`X-API-Key` header) for `POST /api/*`
@@ -63,6 +63,10 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
+
+Every qSOFA result includes a `guideline_note` with `text`, `year` and `url`.
+The [2026 Surviving Sepsis Campaign](https://www.sccm.org/clinical-resources/guidelines/guidelines/surviving-sepsis-campaign-international-guidelines-for-management-of-sepsis-and-septic-shock-2026)
+advises against relying on qSOFA alone for sepsis screening in acutely ill adults in hospital.
 
 ## Tests
 

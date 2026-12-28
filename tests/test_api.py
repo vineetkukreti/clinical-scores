@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app import main, scores
@@ -55,3 +56,26 @@ def test_validation_and_docs_disabled():
     assert c.post("/api/bmi", json={"weight_kg": -1, "height_cm": 170}).status_code == 422
     assert c.get("/docs").status_code == 404
     assert c.get("/").status_code == 200
+
+
+@pytest.mark.parametrize("rr, altered, sbp, score, tier", [
+    (21, False, 101, 0, "low"),
+    (22, False, 101, 1, "low"),
+    (21, True, 100, 2, "high"),
+    (22, True, 100, 3, "high"),
+])
+def test_qsofa_screening_guidance(monkeypatch, rr, altered, sbp, score, tier):
+    # Synthetic cases at the Sepsis-3 thresholds (doi:10.1001/jama.2016.0287).
+    monkeypatch.setattr(main, "API_KEY", None)
+    response = TestClient(main.app).post("/api/qsofa", json={
+        "resp_rate": rr, "altered_mentation": altered, "sbp": sbp,
+    })
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["score"], result["tier"]) == (score, tier)
+    note = result["guideline_note"]
+    assert note["year"] == 2026
+    assert note["url"] == "https://www.sccm.org/clinical-resources/guidelines/guidelines/surviving-sepsis-campaign-international-guidelines-for-management-of-sepsis-and-septic-shock-2026"
+    assert "acutely ill adults in hospital" in note["text"]
+    assert "avoid using qSOFA alone" in note["text"]
+    assert "NEWS, NEWS2, MEWS or SIRS" in note["text"]

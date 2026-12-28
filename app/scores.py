@@ -30,7 +30,7 @@ def curb65(
 
 
 def qsofa(resp_rate: float, altered_mentation: bool, sbp: float) -> dict:
-    """qSOFA sepsis screen (Singer et al., JAMA 2016)."""
+    """qSOFA risk score (Singer et al., JAMA 2016)."""
     criteria = {
         "resp_rate_22_or_more": resp_rate >= 22,
         "altered_mentation": altered_mentation,
@@ -41,6 +41,19 @@ def qsofa(resp_rate: float, altered_mentation: bool, sbp: float) -> dict:
     return {
         "score": score,
         "max_score": 3,
+        "guideline_note": {
+            "year": 2026,
+            "text": (
+                "For acutely ill adults in hospital, avoid using qSOFA alone to screen "
+                "for sepsis. The Surviving Sepsis Campaign recommends NEWS, NEWS2, "
+                "MEWS or SIRS instead."
+            ),
+            "url": (
+                "https://www.sccm.org/clinical-resources/guidelines/guidelines/"
+                "surviving-sepsis-campaign-international-guidelines-for-management-"
+                "of-sepsis-and-septic-shock-2026"
+            ),
+        },
         "tier": "high" if positive else "low",
         "hint": "Positive screen: assess for organ dysfunction and sepsis" if positive else "Negative screen; this does not exclude sepsis",
         "criteria": criteria,

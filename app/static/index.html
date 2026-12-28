@@ -47,7 +47,7 @@
   </section>
 
   <section>
-    <h2>qSOFA (sepsis screen)</h2>
+    <h2>qSOFA</h2>
     <div class="grid">
       <label>Resp. rate (/min)<input id="q_rr" type="number" value="24"></label>
       <label>Systolic BP<input id="q_sbp" type="number" value="95"></label>
@@ -85,6 +85,15 @@
       out.textContent = kind === 'bmi'
         ? 'BMI ' + data.bmi + ' (' + data.category + ')'
         : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
+      if (data.guideline_note) {
+        const {text, year, url} = data.guideline_note;
+        const note = document.createElement('p');
+        const source = document.createElement('a');
+        source.href = url;
+        source.textContent = year + ' guideline';
+        note.append(text, ' ', source);
+        out.append(note);
+      }
     } catch (e) { out.textContent = 'Request failed.'; }
   }
 </script>
