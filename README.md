@@ -52,7 +52,7 @@ docker run -p 8000:8000 clinical-scores
 
 | Variable | Purpose |
 |----------|---------|
-| `API_KEY` | Optional. If set, `POST /api/*` requires a matching `X-API-Key` header. |
+| `API_KEY` | Optional. If set, `POST /api/*` requires exactly one matching ASCII `X-API-Key` header. Authentication failures return 401 before JSON parsing. |
 | `PORT`    | Port used by the Docker image (default `8000`). |
 
 ## API
