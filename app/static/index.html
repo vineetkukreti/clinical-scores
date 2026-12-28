@@ -70,8 +70,20 @@
 <script>
   const n = id => parseFloat(document.getElementById(id).value);
   const v = id => document.getElementById(id).checked;
+  // Only the latest request for the current observations may update a result.
+  const pending = new WeakMap();
+  for (const section of document.querySelectorAll('section')) {
+    section.addEventListener('input', () => {
+      const out = section.querySelector('.out');
+      pending.delete(out);
+      out.className = 'out';
+      out.textContent = '';
+    });
+  }
   async function run(kind, body, outId) {
     const out = document.getElementById(outId);
+    const request = Symbol();
+    pending.set(out, request);
     out.className = 'out'; out.textContent = 'Calculating...';
     try {
       const res = await fetch('/api/' + kind, {
@@ -80,12 +92,15 @@
         body: JSON.stringify(body)
       });
       const data = await res.json();
+      if (pending.get(out) !== request) return;
       if (!res.ok) { out.textContent = res.status === 401 ? 'Enter a valid API key.' : 'Check the values: ' + JSON.stringify(data.detail); return; }
       out.className = 'out ' + (data.tier || '');
       out.textContent = kind === 'bmi'
         ? 'BMI ' + data.bmi + ' (' + data.category + ')'
         : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
-    } catch (e) { out.textContent = 'Request failed.'; }
+    } catch (e) {
+      if (pending.get(out) === request) out.textContent = 'Request failed.';
+    }
   }
 </script>
 </body>

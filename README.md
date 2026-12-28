@@ -66,6 +66,8 @@ docker run -p 8000:8000 clinical-scores
 
 ## Tests
 
+The calculator page clears a result when its inputs change and ignores late replies for earlier calculations. The regression test runs automatically when Node.js is available and skips otherwise.
+
 ```bash
 pip install pytest httpx
 pytest
