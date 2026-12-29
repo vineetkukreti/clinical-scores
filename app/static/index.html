@@ -16,18 +16,18 @@
   h2 { font-size:1.1rem; margin:0 0 12px }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px }
   label { display:block; font-size:.85rem; color:var(--muted) }
-  input[type=number], input[type=password] { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
+  input[type=number], input[type=password], select { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
   .check { display:flex; gap:8px; align-items:center; color:var(--ink) }
   button { margin-top:14px; padding:9px 18px; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; cursor:pointer }
   .out { margin-top:14px; padding:10px 12px; border-left:4px solid var(--line); background:var(--bg); border-radius:4px; min-height:1.5em }
-  .out.low { border-color:var(--low) } .out.moderate { border-color:var(--moderate) } .out.high { border-color:var(--high) }
+  .out.low { border-color:var(--low) } .out.moderate, .out.intermediate { border-color:var(--moderate) } .out.high { border-color:var(--high) }
   .key { max-width:320px }
 </style>
 </head>
 <body>
 <main>
   <h1>Clinical Scores</h1>
-  <div class="muted" style="color:var(--muted)">CURB-65, qSOFA and BMI. Published formulas, nothing is stored.</div>
+  <div class="muted" style="color:var(--muted)">CURB-65, CRB-65, qSOFA and BMI. Published formulas, nothing is stored.</div>
   <div class="warn"><strong>Educational demo.</strong> Not a medical device. Do not enter real patient data.</div>
 
   <div class="key"><label>API key <input id="key" type="password" autocomplete="off" placeholder="X-API-Key"></label></div>
@@ -44,6 +44,20 @@
     </div>
     <button onclick="run('curb65', {confusion:v('c_conf'), urea_mmol_l:n('c_urea'), resp_rate:n('c_rr'), sbp:n('c_sbp'), dbp:n('c_dbp'), age:n('c_age')}, 'o1')">Calculate</button>
     <div id="o1" class="out"></div>
+  </section>
+
+  <section>
+    <h2>CRB-65 (pneumonia, no blood test)</h2>
+    <p>A separate score from CURB-65 with different risk groups: 1 point is low risk on CURB-65 but intermediate risk here.</p>
+    <div class="grid">
+      <label>Age (years)<input id="r_age" type="number"></label>
+      <label>Resp. rate (/min)<input id="r_rr" type="number"></label>
+      <label>Systolic BP<input id="r_sbp" type="number"></label>
+      <label>Diastolic BP<input id="r_dbp" type="number"></label>
+      <label>New confusion<select id="r_conf"><option value="">Choose</option><option value="no">No</option><option value="yes">Yes</option></select></label>
+    </div>
+    <button onclick="run('crb65', {confusion:yn('r_conf'), resp_rate:n('r_rr'), sbp:n('r_sbp'), dbp:n('r_dbp'), age:n('r_age')}, 'o4')">Calculate</button>
+    <div id="o4" class="out"></div>
   </section>
 
   <section>
@@ -70,6 +84,7 @@
 <script>
   const n = id => parseFloat(document.getElementById(id).value);
   const v = id => document.getElementById(id).checked;
+  const yn = id => ({yes: true, no: false})[document.getElementById(id).value] ?? null;  // null is refused by the API
   async function run(kind, body, outId) {
     const out = document.getElementById(outId);
     out.className = 'out'; out.textContent = 'Calculating...';
