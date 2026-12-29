@@ -16,7 +16,9 @@
   h2 { font-size:1.1rem; margin:0 0 12px }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px }
   label { display:block; font-size:.85rem; color:var(--muted) }
-  input[type=number], input[type=password] { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
+  input[type=number], input[type=password], select { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
+  .sub { font-size:.85rem; color:var(--muted); margin:6px 0 10px }
+  .sublist { margin:8px 0 0; padding-left:18px; font-size:.9rem }
   .check { display:flex; gap:8px; align-items:center; color:var(--ink) }
   button { margin-top:14px; padding:9px 18px; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; cursor:pointer }
   .out { margin-top:14px; padding:10px 12px; border-left:4px solid var(--line); background:var(--bg); border-radius:4px; min-height:1.5em }
@@ -27,7 +29,7 @@
 <body>
 <main>
   <h1>Clinical Scores</h1>
-  <div class="muted" style="color:var(--muted)">CURB-65, qSOFA and BMI. Published formulas, nothing is stored.</div>
+  <div class="muted" style="color:var(--muted)">CURB-65, qSOFA, SOFA and BMI. Published formulas, nothing is stored.</div>
   <div class="warn"><strong>Educational demo.</strong> Not a medical device. Do not enter real patient data.</div>
 
   <div class="key"><label>API key <input id="key" type="password" autocomplete="off" placeholder="X-API-Key"></label></div>
@@ -66,6 +68,34 @@
     <button onclick="run('bmi', {weight_kg:n('b_w'), height_cm:n('b_h')}, 'o3')">Calculate</button>
     <div id="o3" class="out"></div>
   </section>
+
+  <section>
+    <h2>SOFA (Sequential Organ Failure Assessment, 1996 / Sepsis-3)</h2>
+    <div class="sub">Enter current measurements (classic SOFA, 0-24). Vasopressors, urine output, and baseline SOFA are optional.</div>
+    <div class="grid">
+      <label>PaO2/FiO2 (mmHg)<input id="s_pf" type="number" step="0.1" placeholder="e.g. 350"></label>
+      <label>Respiratory support
+        <select id="s_resp">
+          <option value="">Select...</option>
+          <option value="false">No</option>
+          <option value="true">Yes</option>
+        </select>
+      </label>
+      <label>Platelets (x10^3/uL)<input id="s_plt" type="number" step="1" placeholder="e.g. 180"></label>
+      <label>Bilirubin (mg/dL)<input id="s_bili" type="number" step="0.1" placeholder="e.g. 0.9"></label>
+      <label>MAP (mmHg)<input id="s_map" type="number" step="1" placeholder="e.g. 75"></label>
+      <label>GCS (3-15)<input id="s_gcs" type="number" step="1" min="3" max="15" placeholder="e.g. 15"></label>
+      <label>Creatinine (mg/dL)<input id="s_cr" type="number" step="0.1" placeholder="e.g. 1.0"></label>
+      <label>Urine output (mL/day, opt.)<input id="s_uo" type="number" step="1" placeholder="optional"></label>
+      <label>Dopamine (mcg/kg/min, opt.)<input id="s_dopa" type="number" step="0.1" placeholder="0"></label>
+      <label>Epinephrine (mcg/kg/min, opt.)<input id="s_epi" type="number" step="0.01" placeholder="0"></label>
+      <label>Norepinephrine (mcg/kg/min, opt.)<input id="s_norepi" type="number" step="0.01" placeholder="0"></label>
+      <label>Baseline SOFA (0-24, opt.)<input id="s_base" type="number" step="1" min="0" max="24" placeholder="optional"></label>
+      <label class="check"><input id="s_dobu" type="checkbox"> Dobutamine (any dose)</label>
+    </div>
+    <button type="button" onclick="runSofa()">Calculate</button>
+    <div id="o4" class="out"></div>
+  </section>
 </main>
 <script>
   const n = id => parseFloat(document.getElementById(id).value);
@@ -85,6 +115,93 @@
       out.textContent = kind === 'bmi'
         ? 'BMI ' + data.bmi + ' (' + data.category + ')'
         : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
+    } catch (e) { out.textContent = 'Request failed.'; }
+  }
+  async function runSofa() {
+    const out = document.getElementById('o4');
+    out.className = 'out';
+    const respVal = document.getElementById('s_resp').value;
+    if (respVal !== 'true' && respVal !== 'false') {
+      out.textContent = 'Select whether the patient has respiratory support.';
+      return;
+    }
+    const reqNums = [
+      ['s_pf', 'PaO2/FiO2'],
+      ['s_plt', 'Platelets'],
+      ['s_bili', 'Bilirubin'],
+      ['s_map', 'MAP'],
+      ['s_cr', 'Creatinine']
+    ];
+    for (const [id, label] of reqNums) {
+      if (document.getElementById(id).value.trim() === '') {
+        out.textContent = 'Enter a value for ' + label + '.';
+        return;
+      }
+    }
+    const gcsRaw = document.getElementById('s_gcs').value.trim();
+    const gcs = Number(gcsRaw);
+    if (!gcsRaw || !Number.isInteger(gcs)) {
+      out.textContent = 'Enter an integer GCS between 3 and 15.';
+      return;
+    }
+    const body = {
+      pao2_fio2_mmhg: n('s_pf'),
+      respiratory_support: respVal === 'true',
+      platelets_x10e3_ul: n('s_plt'),
+      bilirubin_mg_dl: n('s_bili'),
+      map_mmhg: n('s_map'),
+      gcs: gcs,
+      creatinine_mg_dl: n('s_cr'),
+      dobutamine_any: v('s_dobu')
+    };
+    const optNum = (id, key) => {
+      const raw = document.getElementById(id).value.trim();
+      if (raw !== '') body[key] = parseFloat(raw);
+    };
+    optNum('s_dopa', 'dopamine_mcg_kg_min');
+    optNum('s_epi', 'epinephrine_mcg_kg_min');
+    optNum('s_norepi', 'norepinephrine_mcg_kg_min');
+    optNum('s_uo', 'urine_output_ml_day');
+    const baseRaw = document.getElementById('s_base').value.trim();
+    if (baseRaw !== '') {
+      const baseVal = Number(baseRaw);
+      if (!Number.isInteger(baseVal)) {
+        out.textContent = 'Baseline SOFA must be an integer between 0 and 24.';
+        return;
+      }
+      body.baseline_sofa = baseVal;
+    }
+    out.textContent = 'Calculating...';
+    try {
+      const res = await fetch('/api/sofa', {
+        method: 'POST',
+        headers: {'content-type': 'application/json', 'x-api-key': document.getElementById('key').value},
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        out.textContent = res.status === 401 ? 'Enter a valid API key.' : 'Check the values: ' + JSON.stringify(data.detail);
+        return;
+      }
+      out.className = 'out ' + (data.sepsis3_organ_dysfunction ? 'high' : '');
+      out.replaceChildren();
+      const summary = document.createElement('div');
+      summary.textContent = 'SOFA ' + data.score + '/' + data.max_score + '. ' + data.hint;
+      out.appendChild(summary);
+      const list = document.createElement('ul');
+      list.className = 'sublist';
+      for (const [organ, info] of Object.entries(data.subscores)) {
+        const li = document.createElement('li');
+        li.textContent = organ + ': ' + info.score + '/4 (' + info.criterion + ')';
+        list.appendChild(li);
+      }
+      out.appendChild(list);
+      if (Array.isArray(data.citations) && data.citations.length) {
+        const cite = document.createElement('div');
+        cite.className = 'sub';
+        cite.textContent = 'Sources: ' + data.citations.map(c => c.authors + ' (' + c.journal + ' ' + c.year + ')').join('; ');
+        out.appendChild(cite);
+      }
     } catch (e) { out.textContent = 'Request failed.'; }
   }
 </script>
