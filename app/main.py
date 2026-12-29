@@ -11,10 +11,10 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from . import scores
 
@@ -24,6 +24,11 @@ DISCLAIMER = "Educational demo only. Not a medical device. Clinician judgement p
 
 app = FastAPI(title="Clinical Scores", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.exception_handler(scores.NotApplicableError)
+def not_applicable(_request: Request, exc: scores.NotApplicableError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
 def require_api_key(x_api_key: Optional[str] = Header(None)) -> None:
@@ -44,11 +49,13 @@ class QsofaIn(BaseModel):
     resp_rate: float = Field(..., ge=0, le=100)
     altered_mentation: bool
     sbp: float = Field(..., ge=30, le=300)
+    is_adult: StrictBool  # required: a missing answer must never be read as "adult"
 
 
 class BmiIn(BaseModel):
     weight_kg: float = Field(..., gt=0, le=500)
     height_cm: float = Field(..., ge=30, le=250)
+    is_adult: StrictBool  # required: a missing answer must never be read as "adult"
 
 
 @app.get("/")

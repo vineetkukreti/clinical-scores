@@ -19,29 +19,30 @@ def test_curb65_boundaries():
 
 
 def test_qsofa():
-    assert scores.qsofa(22, False, 120)["score"] == 1
-    pos = scores.qsofa(22, True, 100)
+    assert scores.qsofa(22, False, 120, is_adult=True)["score"] == 1
+    pos = scores.qsofa(22, True, 100, is_adult=True)
     assert pos["score"] == 3 and pos["tier"] == "high"
 
 
 def test_bmi():
-    assert scores.bmi(70, 170) == {"bmi": 24.2, "category": "normal"}
-    assert scores.bmi(50, 180)["category"] == "underweight"
-    assert scores.bmi(95, 170)["category"] == "obese"
+    normal = scores.bmi(70, 170, is_adult=True)
+    assert (normal["bmi"], normal["category"]) == (24.2, "normal")
+    assert scores.bmi(50, 180, is_adult=True)["category"] == "underweight"
+    assert scores.bmi(95, 170, is_adult=True)["category"] == "obese"
 
 
 def test_endpoints_open_without_key():
     main.API_KEY = None
     c = TestClient(main.app)
     assert c.get("/health").json()["status"] == "ok"
-    r = c.post("/api/bmi", json={"weight_kg": 70, "height_cm": 170})
+    r = c.post("/api/bmi", json={"weight_kg": 70, "height_cm": 170, "is_adult": True})
     assert r.status_code == 200 and r.json()["bmi"] == 24.2
 
 
 def test_api_key_enforced():
     main.API_KEY = "k"
     c = TestClient(main.app)
-    body = {"weight_kg": 70, "height_cm": 170}
+    body = {"weight_kg": 70, "height_cm": 170, "is_adult": True}
     assert c.post("/api/bmi", json=body).status_code == 401
     assert c.post("/api/bmi", json=body, headers={"x-api-key": "wrong"}).status_code == 401
     assert c.post("/api/bmi", json=body, headers={"x-api-key": "k"}).status_code == 200
@@ -52,6 +53,6 @@ def test_api_key_enforced():
 def test_validation_and_docs_disabled():
     main.API_KEY = None
     c = TestClient(main.app)
-    assert c.post("/api/bmi", json={"weight_kg": -1, "height_cm": 170}).status_code == 422
+    assert c.post("/api/bmi", json={"weight_kg": -1, "height_cm": 170, "is_adult": True}).status_code == 422
     assert c.get("/docs").status_code == 404
     assert c.get("/").status_code == 200
