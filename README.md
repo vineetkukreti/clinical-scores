@@ -71,6 +71,8 @@ pip install pytest httpx
 pytest
 ```
 
+Run `node --test tests/calculator.test.mjs` with Node.js 22+ to check that editing inputs clears stale scores and late responses cannot overwrite newer results. These tests simulate requests locally.
+
 ## Status
 
 Educational demo (v0.1.0).
