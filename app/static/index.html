@@ -16,7 +16,7 @@
   h2 { font-size:1.1rem; margin:0 0 12px }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px }
   label { display:block; font-size:.85rem; color:var(--muted) }
-  input[type=number], input[type=password] { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
+  input[type=number], input[type=password], select { width:100%; padding:8px; margin-top:4px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit }
   .check { display:flex; gap:8px; align-items:center; color:var(--ink) }
   button { margin-top:14px; padding:9px 18px; border:0; border-radius:6px; background:var(--accent); color:#fff; font:inherit; cursor:pointer }
   .out { margin-top:14px; padding:10px 12px; border-left:4px solid var(--line); background:var(--bg); border-radius:4px; min-height:1.5em }
@@ -33,7 +33,7 @@
   <div class="key"><label>API key <input id="key" type="password" autocomplete="off" placeholder="X-API-Key"></label></div>
 
   <section>
-    <h2>CURB-65 (pneumonia severity)</h2>
+    <h2>CURB-65 (pneumonia severity, adults only)</h2>
     <div class="grid">
       <label>Age (years)<input id="c_age" type="number" value="70"></label>
       <label>Urea (mmol/L)<input id="c_urea" type="number" step="0.1" value="8"></label>
@@ -47,32 +47,37 @@
   </section>
 
   <section>
-    <h2>qSOFA (sepsis screen)</h2>
+    <h2>qSOFA (sepsis screen, adults only)</h2>
     <div class="grid">
+      <label>Is this person 18 or over?<select id="q_adult"><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option></select></label>
       <label>Resp. rate (/min)<input id="q_rr" type="number" value="24"></label>
       <label>Systolic BP<input id="q_sbp" type="number" value="95"></label>
       <label class="check"><input id="q_alt" type="checkbox"> Altered mentation</label>
     </div>
-    <button onclick="run('qsofa', {resp_rate:n('q_rr'), altered_mentation:v('q_alt'), sbp:n('q_sbp')}, 'o2')">Calculate</button>
+    <button onclick="run('qsofa', {resp_rate:n('q_rr'), altered_mentation:v('q_alt'), sbp:n('q_sbp'), is_adult:yn('q_adult')}, 'o2')">Calculate</button>
     <div id="o2" class="out"></div>
   </section>
 
   <section>
     <h2>BMI</h2>
     <div class="grid">
+      <label>Is this person 18 or over?<select id="b_adult"><option value="">Choose</option><option value="yes">Yes</option><option value="no">No</option></select></label>
       <label>Weight (kg)<input id="b_w" type="number" step="0.1" value="70"></label>
       <label>Height (cm)<input id="b_h" type="number" step="0.1" value="170"></label>
     </div>
-    <button onclick="run('bmi', {weight_kg:n('b_w'), height_cm:n('b_h')}, 'o3')">Calculate</button>
+    <button onclick="run('bmi', {weight_kg:n('b_w'), height_cm:n('b_h'), is_adult:yn('b_adult')}, 'o3')">Calculate</button>
     <div id="o3" class="out"></div>
   </section>
 </main>
 <script>
   const n = id => parseFloat(document.getElementById(id).value);
   const v = id => document.getElementById(id).checked;
+  const yn = id => ({yes: true, no: false})[document.getElementById(id).value] ?? null;
   async function run(kind, body, outId) {
     const out = document.getElementById(outId);
-    out.className = 'out'; out.textContent = 'Calculating...';
+    out.className = 'out';
+    if (body.is_adult === null) { out.textContent = 'Say whether this person is 18 or over.'; return; }
+    out.textContent = 'Calculating...';
     try {
       const res = await fetch('/api/' + kind, {
         method: 'POST',
@@ -80,10 +85,10 @@
         body: JSON.stringify(body)
       });
       const data = await res.json();
-      if (!res.ok) { out.textContent = res.status === 401 ? 'Enter a valid API key.' : 'Check the values: ' + JSON.stringify(data.detail); return; }
+      if (!res.ok) { out.textContent = res.status === 401 ? 'Enter a valid API key.' : typeof data.detail === 'string' ? data.detail : 'Check the values: ' + JSON.stringify(data.detail); return; }
       out.className = 'out ' + (data.tier || '');
       out.textContent = kind === 'bmi'
-        ? 'BMI ' + data.bmi + ' (' + data.category + ')'
+        ? 'BMI ' + data.bmi + (data.category ? ' (' + data.category + ')' : '. ' + data.note)
         : 'Score ' + data.score + '/' + data.max_score + ' (' + data.tier + ' risk). ' + data.hint;
     } catch (e) { out.textContent = 'Request failed.'; }
   }
