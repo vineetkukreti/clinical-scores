@@ -25,6 +25,7 @@ Python 3.12, FastAPI, Uvicorn, Pydantic v2, pytest, Docker.
 app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
+  predictive_values.py  # PPV and NPV at a chosen event rate (CLI)
   static/        # index.html UI
 tests/test_api.py
 Dockerfile
@@ -63,6 +64,18 @@ docker run -p 8000:8000 clinical-scores
 | POST | `/api/curb65` | `confusion`, `urea_mmol_l`, `resp_rate`, `sbp`, `dbp`, `age` |
 | POST | `/api/qsofa` | `resp_rate`, `altered_mentation`, `sbp` |
 | POST | `/api/bmi` | `weight_kg`, `height_cm` |
+
+## What an alert is worth at your event rate
+
+The share of alerts that are right depends on how common the event is. To see it
+at other event rates, give the counts from a study's two-by-two table:
+
+```bash
+python -m app.predictive_values --tp 80 --fp 90 --tn 810 --fn 20 --rates 0.01 0.05
+```
+
+This is arithmetic, not evidence about any score. See
+[docs/predictive-values.md](docs/predictive-values.md) for the formula, source and limits.
 
 ## Tests
 
