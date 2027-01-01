@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import scores
+from .views import View, score_only
 
 API_KEY = os.getenv("API_KEY")  # when set, POST /api/* requires header X-API-Key
 STATIC_DIR = Path(__file__).parent / "static"
@@ -51,6 +52,11 @@ class BmiIn(BaseModel):
     height_cm: float = Field(..., ge=30, le=250)
 
 
+def reply(score_id: str, result: dict, view: View) -> dict:
+    shown = score_only(score_id, result) if view == "score_only" else result
+    return {**shown, "disclaimer": DISCLAIMER}
+
+
 @app.get("/")
 def index():
     return FileResponse(STATIC_DIR / "index.html")
@@ -62,15 +68,15 @@ def health():
 
 
 @app.post("/api/curb65", dependencies=[Depends(require_api_key)])
-def post_curb65(body: Curb65In):
-    return {**scores.curb65(**body.model_dump()), "disclaimer": DISCLAIMER}
+def post_curb65(body: Curb65In, view: View = "full"):
+    return reply("curb65", scores.curb65(**body.model_dump()), view)
 
 
 @app.post("/api/qsofa", dependencies=[Depends(require_api_key)])
-def post_qsofa(body: QsofaIn):
-    return {**scores.qsofa(**body.model_dump()), "disclaimer": DISCLAIMER}
+def post_qsofa(body: QsofaIn, view: View = "full"):
+    return reply("qsofa", scores.qsofa(**body.model_dump()), view)
 
 
 @app.post("/api/bmi", dependencies=[Depends(require_api_key)])
-def post_bmi(body: BmiIn):
-    return {**scores.bmi(**body.model_dump()), "disclaimer": DISCLAIMER}
+def post_bmi(body: BmiIn, view: View = "full"):
+    return reply("bmi", scores.bmi(**body.model_dump()), view)
