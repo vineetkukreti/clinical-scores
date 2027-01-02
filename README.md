@@ -26,7 +26,8 @@ app/
   main.py        # FastAPI app, routes, request models, API-key check
   scores.py      # Pure score functions
   static/        # index.html UI
-tests/test_api.py
+scripts/run_tests.py  # pytest wrapper: passed, failed or did not run
+tests/
 Dockerfile
 requirements.txt
 ```
@@ -69,6 +70,27 @@ docker run -p 8000:8000 clinical-scores
 ```bash
 pip install pytest httpx
 pytest
+```
+
+In CI or from an agent, use the wrapper. It tells a failed test from a suite that never ran, for example because a package is missing:
+
+```bash
+python scripts/run_tests.py -q -x
+```
+
+| Last line | Exit code | Meaning |
+|-----------|-----------|---------|
+| `passed: …` | 0 | At least one test ran and nothing failed |
+| `failed: …` | 1 | A test ran and failed: look at the code |
+| `did not run: …` | 2 | A file did not load, the run broke off, or no test was executed: look at the environment or the import first |
+
+`--baseline main` first runs the committed suite of `main` in a temporary folder, with the same Python, and stops if that does not run either. All other arguments go to pytest, except `--junitxml`, which the wrapper needs itself. A `passed` only says that these tests passed, not that a score is clinically valid.
+
+To run it in a fresh environment with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv run --no-project --with-requirements requirements.txt --with pytest --with httpx \
+  python scripts/run_tests.py -q -x
 ```
 
 ## Status
